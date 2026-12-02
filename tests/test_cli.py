@@ -523,7 +523,7 @@ class NotchCliTests(unittest.TestCase):
                             update = cli.local_update_check()
 
         self.assertIsNotNone(update)
-        self.assertEqual(update.source_dir, source)
+        self.assertEqual(update.source_dir.resolve(), source.resolve())
 
     def test_tui_requires_tty(self):
         err = StringIO()
@@ -978,7 +978,7 @@ class SharedNotebookTests(unittest.TestCase):
         with patch.object(cli, "utc_now", return_value=fixed):
             entry_id = self.add()
         self.assertEqual(entry_id, "one-20260301-luna-001")
-        self.assertIn("[23:30] andrew", (root / "entries" / "luna" / "2026-03-01.txt").read_text())
+        self.assertIn("[23:30] andrew", (root / "entries" / "luna" / "2026-03-01.txt").read_text(encoding="utf-8"))
 
     def test_model_line_round_trips(self):
         root = Path(self.tmp.name)
@@ -1032,8 +1032,8 @@ class SharedNotebookTests(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertFalse((root / "2026-01-05.txt").exists())
-        luna = (root / "entries" / "luna" / "2026-01-05.txt").read_text()
-        sol = (root / "entries" / "sol-ab12" / "2026-01-05.txt").read_text()
+        luna = (root / "entries" / "luna" / "2026-01-05.txt").read_text(encoding="utf-8")
+        sol = (root / "entries" / "sol-ab12" / "2026-01-05.txt").read_text(encoding="utf-8")
         self.assertIn("bad type kept", luna)
         self.assertIn("second\n---\nnot a boundary", sol)
         self.assertEqual(sorted(entry.entry_id for entry in cli.iter_entries(root)), sorted(before))
@@ -1121,21 +1121,21 @@ class SharedNotebookTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(cli.notebook_dir(), notebook.resolve())
             self.assertEqual(cli.load_config()["name"], "Andrew")
-            machine = (notebook / ".machine-id").read_text().strip()
+            machine = (notebook / ".machine-id").read_text(encoding="utf-8").strip()
             self.assertTrue(machine.startswith("Andrew-"))
-            self.assertIn("min_version", (notebook / "notch.toml").read_text())
-            self.assertIn(".machine-id", (notebook / ".gitignore").read_text())
+            self.assertIn("min_version", (notebook / "notch.toml").read_text(encoding="utf-8"))
+            self.assertIn(".machine-id", (notebook / ".gitignore").read_text(encoding="utf-8"))
             claude_skill = home / ".claude" / "skills" / "notch" / "SKILL.md"
-            self.assertEqual(claude_skill.read_text(), cli.packaged_skill())
-            text = claude_md.read_text()
+            self.assertEqual(claude_skill.read_text(encoding="utf-8"), cli.packaged_skill())
+            text = claude_md.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("# Mine\n\nkeep this\n\n<!-- notch:begin"))
             self.assertIn("`notch` skill", text)
             self.assertIn("`claude-opus-5-5`", text)
-            codex_instructions = (home / ".codex" / "AGENTS.md").read_text()
+            codex_instructions = (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("notch guide", codex_instructions)
             self.assertIn("`gpt-5-codex`", codex_instructions)
             codex_skill = home / ".agents" / "skills" / "notch" / "SKILL.md"
-            self.assertEqual(codex_skill.read_text(), cli.packaged_skill())
+            self.assertEqual(codex_skill.read_text(encoding="utf-8"), cli.packaged_skill())
             self.assertIn("How notch works", out)
 
             codex_skill.write_text("previous version", encoding="utf-8")
@@ -1145,10 +1145,10 @@ class SharedNotebookTests(unittest.TestCase):
             )
             code, out, _ = self.run_cli("setup")  # rerun keeps everything
             self.assertEqual(code, 0, out)
-            self.assertEqual(claude_md.read_text(), text)
-            self.assertEqual((home / ".codex" / "AGENTS.md").read_text(), codex_instructions)
-            self.assertEqual(codex_skill.read_text(), cli.packaged_skill())
-            self.assertEqual((notebook / ".machine-id").read_text().strip(), machine)
+            self.assertEqual(claude_md.read_text(encoding="utf-8"), text)
+            self.assertEqual((home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"), codex_instructions)
+            self.assertEqual(codex_skill.read_text(encoding="utf-8"), cli.packaged_skill())
+            self.assertEqual((notebook / ".machine-id").read_text(encoding="utf-8").strip(), machine)
             self.assertIn("(unchanged)", out)
             self.assertEqual(cli.update_notices(notebook), [])
 
@@ -1181,7 +1181,7 @@ class SharedNotebookTests(unittest.TestCase):
             )
             code, out, err = self.run_cli("setup", "--agents-only")
             self.assertEqual(code, 0, err)
-            self.assertEqual(claude_skill.read_text(), cli.packaged_skill())
+            self.assertEqual(claude_skill.read_text(encoding="utf-8"), cli.packaged_skill())
             self.assertFalse((home / ".codex" / "AGENTS.md").exists())
             self.assertEqual(cli.update_notices(notebook), [])
 
@@ -1205,11 +1205,11 @@ class SharedNotebookTests(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertFalse((home / ".codex").exists())
-        self.assertIn("notch catchup", (codex_home / "AGENTS.md").read_text())
-        override = override_path.read_text()
+        self.assertIn("notch catchup", (codex_home / "AGENTS.md").read_text(encoding="utf-8"))
+        override = override_path.read_text(encoding="utf-8")
         self.assertTrue(override.startswith("# Profile instructions\n"))
         self.assertIn("notch catchup", override)
-        self.assertEqual((home / ".agents" / "skills" / "notch" / "SKILL.md").read_text(), cli.packaged_skill())
+        self.assertEqual((home / ".agents" / "skills" / "notch" / "SKILL.md").read_text(encoding="utf-8"), cli.packaged_skill())
 
     def test_setup_detects_antigravity_on_path(self):
         home = Path(self.home.name)
@@ -1221,11 +1221,11 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertFalse((home / ".claude").exists())
         self.assertFalse((home / ".codex").exists())
         google_directory = home / ".gemini"
-        instructions = (google_directory / "AGENTS.md").read_text()
+        instructions = (google_directory / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("notch catchup", instructions)
         self.assertIn("`gemini-3-pro`", instructions)
         skill = google_directory / "config" / "skills" / "notch" / "SKILL.md"
-        self.assertEqual(skill.read_text(), cli.packaged_skill())
+        self.assertEqual(skill.read_text(encoding="utf-8"), cli.packaged_skill())
 
     def test_setup_can_select_agents_without_initializing_or_syncing_the_notebook(self):
         home = Path(self.home.name)
@@ -1239,8 +1239,8 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Claude Code", out)
         profile = home / "claude-profile"
-        self.assertIn("`claude-opus-5-5`", (profile / "CLAUDE.md").read_text())
-        self.assertEqual((profile / "skills" / "notch" / "SKILL.md").read_text(), cli.packaged_skill())
+        self.assertIn("`claude-opus-5-5`", (profile / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertEqual((profile / "skills" / "notch" / "SKILL.md").read_text(encoding="utf-8"), cli.packaged_skill())
         self.assertTrue((home / ".gemini" / "AGENTS.md").is_file())
         self.assertFalse((home / ".codex" / "AGENTS.md").exists())
         self.assertFalse(cli.config_path().exists())
@@ -1263,9 +1263,9 @@ class SharedNotebookTests(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertIn("Claude Code setup failed", err)
-        self.assertEqual(claude_instructions.read_text(), incomplete)
+        self.assertEqual(claude_instructions.read_text(encoding="utf-8"), incomplete)
         self.assertIn("Antigravity", out)
-        instructions = google_instructions.read_text()
+        instructions = google_instructions.read_text(encoding="utf-8")
         self.assertTrue(instructions.startswith(prefix))
         self.assertTrue(instructions.endswith(suffix))
         self.assertIn("`gemini-3-pro`", instructions)
