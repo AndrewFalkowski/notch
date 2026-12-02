@@ -27,6 +27,8 @@ class NotchCliTests(unittest.TestCase):
                 "NB_DIR": self.tmp.name,
                 "NOTCH_AUTHOR": "andrew",
                 "HOME": self.home.name,
+                "CLAUDE_CONFIG_DIR": "",
+                "CODEX_HOME": "",
                 "XDG_CONFIG_HOME": str(Path(self.home.name) / ".config"),
                 "XDG_CACHE_HOME": str(Path(self.home.name) / ".cache"),
                 "NOTCH_NO_UPDATE_CHECK": "1",
@@ -495,7 +497,11 @@ class NotchCliTests(unittest.TestCase):
         out = StringIO()
 
         cli.save_config({"name": "andrew"})
-        with patch("notch.cli.local_update_check", return_value=None), redirect_stdout(out):
+        with (
+            patch("notch.cli.local_update_check", return_value=None),
+            patch.object(cli.shutil, "which", return_value=None),
+            redirect_stdout(out),
+        ):
             code = cli.main(["update-check"])
 
         self.assertEqual(code, 0)
@@ -1061,18 +1067,107 @@ class SharedNotebookTests(unittest.TestCase):
             self.assertTrue(machine.startswith("Andrew-"))
             self.assertIn("min_version", (notebook / "notch.toml").read_text())
             self.assertIn(".machine-id", (notebook / ".gitignore").read_text())
-            self.assertEqual(cli.skill_path().read_text(), cli.packaged_skill())
+            claude_skill = home / ".claude" / "skills" / "notch" / "SKILL.md"
+            self.assertEqual(claude_skill.read_text(), cli.packaged_skill())
             text = claude_md.read_text()
             self.assertTrue(text.startswith("# Mine\n\nkeep this\n\n<!-- notch:begin"))
             self.assertIn("`notch` skill", text)
-            self.assertIn("notch guide", (home / ".codex" / "AGENTS.md").read_text())
+            self.assertIn("--author claude", text)
+            codex_instructions = (home / ".codex" / "AGENTS.md").read_text()
+            self.assertIn("notch guide", codex_instructions)
+            self.assertIn("--author codex", codex_instructions)
+            codex_skill = home / ".agents" / "skills" / "notch" / "SKILL.md"
+            self.assertEqual(codex_skill.read_text(), cli.packaged_skill())
             self.assertIn("How notch works", out)
 
+            codex_skill.write_text("previous version", encoding="utf-8")
+            self.assertTrue(any("setup --agents-only --agent codex" in notice for notice in cli.update_notices(notebook)))
             code, out, _ = self.run_cli("setup")  # rerun keeps everything
+            self.assertEqual(code, 0, out)
             self.assertEqual(claude_md.read_text(), text)
+            self.assertEqual((home / ".codex" / "AGENTS.md").read_text(), codex_instructions)
+            self.assertEqual(codex_skill.read_text(), cli.packaged_skill())
             self.assertEqual((notebook / ".machine-id").read_text().strip(), machine)
             self.assertIn("(unchanged)", out)
             self.assertEqual(cli.update_notices(notebook), [])
+
+    def test_setup_updates_the_active_codex_home_and_preserves_override_instructions(self):
+        home = Path(self.home.name)
+        codex_home = home / "codex-profile"
+        codex_home.mkdir()
+        override_path = codex_home / "AGENTS.override.md"
+        override_path.write_text("# Profile instructions\n", encoding="utf-8")
+
+        with patch.dict(os.environ, {"CODEX_HOME": "~/codex-profile", "NB_DIR": ""}):
+            code, out, _ = self.run_cli("setup", "--notebook", str(home / "notebook"))
+
+        self.assertEqual(code, 0, out)
+        self.assertFalse((home / ".codex").exists())
+        self.assertIn("notch catchup", (codex_home / "AGENTS.md").read_text())
+        override = override_path.read_text()
+        self.assertTrue(override.startswith("# Profile instructions\n"))
+        self.assertIn("notch catchup", override)
+        self.assertEqual((home / ".agents" / "skills" / "notch" / "SKILL.md").read_text(), cli.packaged_skill())
+
+    def test_setup_detects_antigravity_on_path(self):
+        home = Path(self.home.name)
+        with patch.object(cli.shutil, "which", side_effect=lambda name: "/bin/agy" if name == "agy" else None):
+            code, out, err = self.run_cli("setup", "--agents-only")
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("Antigravity", out)
+        self.assertFalse((home / ".claude").exists())
+        self.assertFalse((home / ".codex").exists())
+        google_directory = home / ".gemini"
+        instructions = (google_directory / "AGENTS.md").read_text()
+        self.assertIn("notch catchup", instructions)
+        self.assertIn("--author antigravity", instructions)
+        skill = google_directory / "config" / "skills" / "notch" / "SKILL.md"
+        self.assertEqual(skill.read_text(), cli.packaged_skill())
+
+    def test_setup_can_select_agents_without_initializing_or_syncing_the_notebook(self):
+        home = Path(self.home.name)
+        (home / ".codex").mkdir()
+        with (
+            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "~/claude-profile"}),
+            patch.object(cli, "notebook_remote") as notebook_remote,
+        ):
+            code, out, err = self.run_cli("setup", "--agents-only", "--agent", "claude", "--agent", "antigravity")
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("Claude Code", out)
+        profile = home / "claude-profile"
+        self.assertIn("--author claude", (profile / "CLAUDE.md").read_text())
+        self.assertEqual((profile / "skills" / "notch" / "SKILL.md").read_text(), cli.packaged_skill())
+        self.assertTrue((home / ".gemini" / "AGENTS.md").is_file())
+        self.assertFalse((home / ".codex" / "AGENTS.md").exists())
+        self.assertFalse(cli.config_path().exists())
+        self.assertFalse((Path(self.tmp.name) / ".machine-id").exists())
+        notebook_remote.assert_not_called()
+
+    def test_agent_setup_preserves_existing_instructions_and_continues_after_a_failure(self):
+        home = Path(self.home.name)
+        claude_instructions = home / ".claude" / "CLAUDE.md"
+        claude_instructions.parent.mkdir()
+        incomplete = f"Existing instructions.\n\n{cli.BLOCK_BEGIN}\n"
+        claude_instructions.write_text(incomplete)
+        google_instructions = home / ".gemini" / "AGENTS.md"
+        google_instructions.parent.mkdir()
+        prefix = "# Personal instructions\n\n"
+        suffix = "\n\n\n# Additional instructions\n"
+        google_instructions.write_text(f"{prefix}{cli.BLOCK_BEGIN}\nOld instructions\n{cli.BLOCK_END}{suffix}")
+
+        code, out, err = self.run_cli("setup", "--agents-only", "--agent", "claude", "--agent", "antigravity")
+
+        self.assertEqual(code, 1)
+        self.assertIn("Claude Code setup failed", err)
+        self.assertEqual(claude_instructions.read_text(), incomplete)
+        self.assertIn("Antigravity", out)
+        instructions = google_instructions.read_text()
+        self.assertTrue(instructions.startswith(prefix))
+        self.assertTrue(instructions.endswith(suffix))
+        self.assertIn("--author antigravity", instructions)
+        self.assertEqual(instructions.count(cli.BLOCK_BEGIN), 1)
 
     def test_guide_prints_skill_without_frontmatter(self):
         code, out, _ = self.run_cli("guide")

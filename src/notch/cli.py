@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -62,7 +63,8 @@ SETTINGS_FILE = "notch.toml"  # shared notebook settings, committed with the not
 DIGEST_GRACE_DAYS = 2  # a week can be digested from the Wednesday after it (UTC)
 SYNC_INTERVAL = 3600  # catchup pulls when the last sync is older than this (seconds)
 UPDATE_INTERVAL = 86400  # check GitHub for a newer notch at most once a day
-AGENT_AUTHORS = {"claude", "codex", "gemini", "cursor", "copilot", "agent"}
+SUPPORTED_AGENTS = ("claude", "codex", "antigravity")
+AGENT_AUTHORS = {*SUPPORTED_AGENTS, "gemini", "cursor", "copilot", "agent"}
 NOTEBOOK_GITIGNORE = [".index/", ".notch.lock", ".machine-id"]
 BLOCK_BEGIN = "<!-- notch:begin (managed by `notch setup`; edits inside are overwritten) -->"
 BLOCK_END = "<!-- notch:end -->"
@@ -257,13 +259,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = subparsers.add_parser(
         "setup",
-        help="set up this machine: notebook, name, agent skill and instructions",
+        help="set up this machine's notebook and agent integrations",
         description="Set up notch on this machine. Safe to rerun; with no flags it refreshes the "
-        "agent skill and instructions using the saved settings.",
+        "integrations for detected agents using the saved notebook settings.",
     )
     setup.add_argument("--name", help="your name, used as your author name and in this machine's ID")
     setup.add_argument("--notebook", help="notebook directory (default ~/Documents/notch-notebook)")
     setup.add_argument("--clone", metavar="URL", help="clone a shared notebook repo into the notebook directory")
+    setup.add_argument(
+        "--agent", action="append", choices=SUPPORTED_AGENTS,
+        help="configure this agent instead of detecting agents (repeatable)",
+    )
+    setup.add_argument(
+        "--agents-only", action="store_true",
+        help="install agent integrations without changing or syncing the notebook",
+    )
     setup.set_defaults(func=cmd_setup)
 
     guide = subparsers.add_parser("guide", help="print the agent conventions (the notch skill)")
@@ -1698,8 +1708,8 @@ def update_notices(root: Path) -> list[str]:
             "Notch is not set up on this machine. Ask the user for their name and notebook, then run "
             "`notch setup --name NAME` (see `notch setup --help`)."
         )
-    elif skill_path().exists() and skill_path().read_text(encoding="utf-8") != packaged_skill():
-        notices.append("The installed notch skill does not match this version of notch. Run `notch setup` to refresh it.")
+    else:
+        notices.extend(agent_setup_notices())
     return [notice for notice in notices if notice]
 
 
@@ -1727,22 +1737,72 @@ def skill_body() -> str:
     return text
 
 
-def skill_path() -> Path:
-    return Path.home() / ".claude" / "skills" / "notch" / "SKILL.md"
+@dataclass(frozen=True)
+class AgentConfiguration:
+    author: str
+    name: str
+    detected: bool
+    skill_path: Path
+    instructions_path: Path
+    override_path: Path | None = None
 
 
-GLOBAL_INSTRUCTIONS = """\
+def agent_configurations() -> tuple[AgentConfiguration, ...]:
+    home = Path.home()
+    claude_directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
+    codex_directory = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    google_directory = home / ".gemini"
+    antigravity_configuration = google_directory / "config"
+    skill = Path("skills/notch/SKILL.md")
+    return (
+        AgentConfiguration(
+            author="claude",
+            name="Claude Code",
+            detected=claude_directory.is_dir() or shutil.which("claude") is not None,
+            skill_path=claude_directory / skill,
+            instructions_path=claude_directory / "CLAUDE.md",
+        ),
+        AgentConfiguration(
+            author="codex",
+            name="Codex",
+            detected=codex_directory.is_dir() or shutil.which("codex") is not None,
+            skill_path=home / ".agents" / skill,
+            instructions_path=codex_directory / "AGENTS.md",
+            override_path=codex_directory / "AGENTS.override.md",
+        ),
+        AgentConfiguration(
+            author="antigravity",
+            name="Antigravity",
+            detected=any(
+                path.is_dir()
+                for path in (
+                    antigravity_configuration,
+                    google_directory / "antigravity",
+                    google_directory / "antigravity-cli",
+                )
+            ) or any(shutil.which(executable) is not None for executable in ("agy", "antigravity")),
+            skill_path=antigravity_configuration / skill,
+            instructions_path=google_directory / "AGENTS.md",
+        ),
+    )
+
+
+AGENT_INSTRUCTIONS = """\
 ## Notch
 
-Notch is a shared plain-text lab notebook for durable, cross-session project
-notes. Before starting work in a git repo, run `notch catchup` there and act on
-what it prints. {how}
+Use the `notch` skill for shared project history and durable outcomes across
+sessions. Read its instructions on first use in a session. Run `notch guide` if
+the skill is unavailable.
 
-Log outcomes, not progress: write an entry when a result is measured, a
-decision is settled, or a session ends with work in flight.
+- At the start of work in a Git repository, run `notch catchup` from that
+  repository. Use `notch catchup PROJECT` if its instructions name a project.
+  Follow the notices and open relevant source entries with `notch show`.
+- During work, record measured results, settled decisions, and findings that
+  affect future work. If the session ends with work in flight, record one
+  status entry. Use `notch add` from the relevant repository with
+  `--author {author}` and the current model ID in `--model`.
+- Report any notebook access or sync problem that prevents catchup or logging.
 """
-CLAUDE_HOW = "The `notch` skill has the conventions."
-OTHER_HOW = "Run `notch guide` once per session first: it prints the conventions."
 
 SETUP_EXPLAINER = """\
 How notch works
@@ -1764,15 +1824,20 @@ Try: `notch` (entry form), `notch projects`, `notch catchup PROJECT`.
 
 def upsert_block(path: Path, content: str) -> str:
     """Put content between the notch markers in path, replacing an earlier block. Returns what happened."""
-    block = f"{BLOCK_BEGIN}\n{content.rstrip()}\n{BLOCK_END}\n"
+    block = f"{BLOCK_BEGIN}\n{content.rstrip()}\n{BLOCK_END}"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    if BLOCK_BEGIN in text and BLOCK_END in text:
-        head, rest = text.split(BLOCK_BEGIN, 1)
-        tail = rest.split(BLOCK_END, 1)[1].lstrip("\n")
-        updated = head + block + (f"\n{tail}" if tail else "")
+    begin = text.find(BLOCK_BEGIN)
+    end = text.find(BLOCK_END)
+    if begin >= 0 or end >= 0:
+        if begin < 0 or end < begin or text.count(BLOCK_BEGIN) != 1 or text.count(BLOCK_END) != 1:
+            raise NotchError(f"{path} contains incomplete or repeated Notch markers")
+        updated = text[:begin] + block + text[end + len(BLOCK_END):]
         action = "updated" if updated != text else "unchanged"
     else:
-        updated = (text.rstrip("\n") + "\n\n" + block) if text.strip() else block
+        separator = ""
+        if text and not text.endswith("\n\n"):
+            separator = "\n" if text.endswith("\n") else "\n\n"
+        updated = text + separator + block + "\n"
         action = "added"
     if updated != text:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1785,11 +1850,82 @@ def cmd_guide(args: argparse.Namespace) -> int:
     return 0
 
 
+def install_skill(path: Path, content: str) -> str:
+    unchanged = path.is_file() and path.read_text(encoding="utf-8") == content
+    if not unchanged:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return "unchanged" if unchanged else "installed"
+
+
+def agent_instruction_paths(configuration: AgentConfiguration) -> list[Path]:
+    paths = [configuration.instructions_path]
+    override = configuration.override_path
+    if override and override.is_file() and override.read_text(encoding="utf-8").strip():
+        paths.append(override)
+    return paths
+
+
+def install_agent_configurations(requested: list[str] | None) -> int:
+    configurations = [
+        configuration for configuration in agent_configurations()
+        if (configuration.author in requested if requested else configuration.detected)
+    ]
+    if not configurations:
+        print("No supported agent detected. Pass --agent to select one explicitly.")
+    skill = packaged_skill()
+    failed = False
+    for configuration in configurations:
+        try:
+            action = install_skill(configuration.skill_path, skill)
+            print(f"{configuration.name}: {configuration.skill_path} ({action})")
+            instructions = AGENT_INSTRUCTIONS.format(author=configuration.author)
+            for path in agent_instruction_paths(configuration):
+                action = upsert_block(path, instructions)
+                print(f"{configuration.name}: {path} ({action})")
+        except (NotchError, OSError, UnicodeError) as error:
+            print(f"notch: {configuration.name} setup failed: {error}", file=sys.stderr)
+            failed = True
+    print("Other agents: use `notch guide` for the workflow and `notch catchup` for project history.")
+    return int(failed)
+
+
+def agent_setup_notices() -> list[str]:
+    skill = packaged_skill()
+    notices = []
+    for configuration in agent_configurations():
+        if not configuration.detected:
+            continue
+        try:
+            expected_instructions = AGENT_INSTRUCTIONS.format(author=configuration.author).rstrip()
+            skill_path = configuration.skill_path
+            if (
+                not skill_path.is_file()
+                or skill_path.read_text(encoding="utf-8") != skill
+                or any(
+                    not path.is_file() or expected_instructions not in path.read_text(encoding="utf-8")
+                    for path in agent_instruction_paths(configuration)
+                )
+            ):
+                notices.append(
+                    f"{configuration.name} Notch skill or instructions are missing or out of date. "
+                    f"Run `notch setup --agents-only --agent {configuration.author}`."
+                )
+        except (OSError, UnicodeError) as error:
+            notices.append(f"Could not check {configuration.name} Notch integration: {error}")
+    return notices
+
+
 # ---------------------------------------------------------------------------
 # Setup: everything one machine needs, runnable by an agent (flags only).
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
+    if args.agents_only:
+        if args.name or args.notebook or args.clone:
+            raise NotchError("--agents-only cannot be combined with --name, --notebook, or --clone")
+        return install_agent_configurations(args.agent)
+
     config = load_config()
     name = sanitize_name(args.name or config.get("name") or getpass.getuser() or "")
     if not name:
@@ -1859,19 +1995,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             "          them, run `notch migrate` on one machine to move them into per-machine folders."
         )
 
-    skill = skill_path()
-    before = skill.read_text(encoding="utf-8") if skill.exists() else None
-    skill.parent.mkdir(parents=True, exist_ok=True)
-    skill.write_text(packaged_skill(), encoding="utf-8")
-    print(f"skill:    {skill} ({'unchanged' if before == packaged_skill() else 'installed'})")
-    claude_md = Path.home() / ".claude" / "CLAUDE.md"
-    action = upsert_block(claude_md, GLOBAL_INSTRUCTIONS.format(how=CLAUDE_HOW))
-    print(f"claude:   {claude_md} ({action})")
-    codex_dir = Path.home() / ".codex"
-    if codex_dir.is_dir():
-        action = upsert_block(codex_dir / "AGENTS.md", GLOBAL_INSTRUCTIONS.format(how=OTHER_HOW))
-        print(f"codex:    {codex_dir / 'AGENTS.md'} ({action})")
-    print("other agents: point them at `notch guide` and `notch catchup`.")
+    agent_status = install_agent_configurations(args.agent)
 
     if notebook_remote(root):
         if not run_git(root, "config", "user.name", timeout=5).stdout.strip():
@@ -1882,7 +2006,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print("sync:     off (the notebook is not a git repository with a remote; entries stay on this machine)")
     print()
     print(SETUP_EXPLAINER, end="")
-    return 0
+    return agent_status
 
 
 # ---------------------------------------------------------------------------

@@ -256,7 +256,8 @@ Commands:
   notch cli
          Prompt-based entry flow with numbered menus and a save preview.
 
-  notch setup [--name NAME] [--notebook PATH] [--clone URL]
+  notch setup [--name NAME] [--notebook PATH] [--clone URL] [--agent AGENT]...
+  notch setup --agents-only [--agent AGENT]...
          Set up this machine (see SETUP). Flags only, so an agent can run it.
 
   notch add [--project P] --type finding --tags exp3,sGP [--model M] --entry "..."
@@ -331,11 +332,16 @@ SETUP
   - add the notebook's .gitignore lines and notch.toml (min_version = this
     version) if missing, and commit them
   - point out 0.1 root-level files that "notch migrate" should move
-  - install the packaged skill to ~/.claude/skills/notch/SKILL.md
-  - add a marked block (<!-- notch:begin --> ... <!-- notch:end -->) to
-    ~/.claude/CLAUDE.md, and to ~/.codex/AGENTS.md if ~/.codex exists; reruns
-    replace the block and leave the rest of the file alone
+  - detect Claude Code, Codex, and Antigravity from their configuration
+    directories or executable names, or select integrations with --agent
+  - install the packaged SKILL.md and write the same marked instruction block
+    with the appropriate author in each client's global configuration.
+    Reruns replace the block and preserve the surrounding file. A failed
+    integration is reported and setup continues with the other clients.
   - run a test sync, then print a short explanation of how notch works
+
+--agents-only runs the agent installation steps without reading or changing
+Notch's notebook configuration or contacting its remote.
 
 
 UPDATES
@@ -349,8 +355,8 @@ Notices appear at the top of "catchup" and in "info":
     (git ls-remote, at most once a day, cached in ~/.cache/notch/;
     NOTCH_NO_UPDATE_CHECK=1 turns it off)
   - a local source checkout is newer than the install
-  - this machine is not set up, or its installed skill differs from the
-    packaged one
+  - this machine is not set up, or a detected agent's skill or
+    instructions are missing or out of date
 The update command reinstalls and then runs "notch setup", so the skill and
 global instructions move with the version. Raise min_version in notch.toml
 when a release changes the notebook format.
@@ -413,8 +419,8 @@ other cache files to .index/. The notebook works completely without it, and
 AGENT SKILL
 -----------
 src/notch/SKILL.md is the single source of the agent conventions. It ships in
-the package; "notch setup" installs it for Claude Code and "notch guide"
-prints it for other agents. It teaches agents to:
+the package. "notch setup" installs it in the supported clients' personal
+skill directories and "notch guide" prints it for any agent. It teaches agents to:
   - catch up with "notch catchup" in the repo, then "show" only the relevant IDs
   - relay notices, and run update commands only with the user's OK
   - ask the user before starting a project for an unlogged repo

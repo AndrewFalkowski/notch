@@ -19,16 +19,43 @@ An agent can run `notch setup` for you; it takes only flags. It:
 1. clones or creates the notebook (default `~/Documents/notch-notebook`; `--notebook PATH` picks another)
 2. saves your name and the notebook path to `~/.config/notch/config.toml`
 3. gives this machine an ID such as `andrew-luna-8ec2`
-4. installs the agent skill to `~/.claude/skills/notch/SKILL.md`
-5. adds a short "run `notch catchup`" block to `~/.claude/CLAUDE.md`, and to
-   `~/.codex/AGENTS.md` if Codex is installed
-6. runs a test sync, and explains how notch works
-
-Rerunning `notch setup` is safe: it refreshes the skill and instructions. Any
-other agent can read the conventions with `notch guide`.
+4. installs the same Notch skill and a short global instruction block for each
+   detected agent
+5. runs a test sync, and explains how Notch works
 
 To start a shared notebook, create an empty private repo, then run
 `notch setup --clone URL` on each machine.
+
+### Agent setup
+
+Setup detects Claude Code, Codex, and Antigravity from their configuration
+directories or executables on `PATH`. The global instructions tell each agent
+to catch up at the start of repository work, open relevant entries, and log
+durable outcomes with its author name and model ID.
+
+| Agent | Global instructions | Skill |
+| --- | --- | --- |
+| Claude Code | `~/.claude/CLAUDE.md` | `~/.claude/skills/notch/SKILL.md` |
+| Codex | `~/.codex/AGENTS.md` | `~/.agents/skills/notch/SKILL.md` |
+| Antigravity | `~/.gemini/AGENTS.md` | `~/.gemini/config/skills/notch/SKILL.md` |
+
+Setup honors `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the corresponding
+configuration directories. It also updates a nonempty Codex
+`AGENTS.override.md` when present. Reruns refresh the skill and replace only
+the marked Notch blocks in existing instruction files.
+
+Use `--agent` to select clients explicitly, including before their first
+launch. Repeat it to select more than one. Use `--agents-only` to install or
+refresh integrations without changing the notebook configuration or syncing.
+
+```sh
+notch setup --agents-only
+notch setup --agents-only --agent codex --agent antigravity
+```
+
+Start a new agent session after setup. Each agent's shell needs `notch` on
+`PATH` and access to the notebook. For other agents, use `notch guide` for
+the same workflow and `notch catchup` for project history.
 
 ## How it works
 
