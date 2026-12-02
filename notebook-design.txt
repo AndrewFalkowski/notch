@@ -332,8 +332,10 @@ SETUP
   - add the notebook's .gitignore lines and notch.toml (min_version = this
     version) if missing, and commit them
   - point out 0.1 root-level files that "notch migrate" should move
-  - detect Claude Code, Codex, and Antigravity from their configuration
-    directories or executable names, or select integrations with --agent
+  - choose agents: those named with --agent; else those already set up
+    (their skill file or marked block exists); else, on a first run, those
+    detected from their configuration directories or executable names.
+    Detected agents left out are listed once, never added or warned about
   - install the packaged SKILL.md and write the same marked instruction block
     with the appropriate author in each client's global configuration.
     Reruns replace the block and preserve the surrounding file. A failed
@@ -355,8 +357,8 @@ Notices appear at the top of "catchup" and in "info":
     (git ls-remote, at most once a day, cached in ~/.cache/notch/;
     NOTCH_NO_UPDATE_CHECK=1 turns it off)
   - a local source checkout is newer than the install
-  - this machine is not set up, or a detected agent's skill or
-    instructions are missing or out of date
+  - this machine is not set up, or an agent that is set up has an out-of-date
+    skill or instruction block (one notice: "notch setup --agents-only")
 The update command reinstalls and then runs "notch setup", so the skill and
 global instructions move with the version. Raise min_version in notch.toml
 when a release changes the notebook format.
