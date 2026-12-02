@@ -6,7 +6,8 @@ agents share.
 
 ## Getting started
 
-Notch needs [uv](https://docs.astral.sh/uv/) and git. Install it and set up the machine:
+Notch needs [uv](https://docs.astral.sh/uv/) and git, and runs on Linux, macOS,
+and Windows. Install it and set up the machine:
 
 ```sh
 uv tool install git+https://github.com/AndrewFalkowski/notch
@@ -31,7 +32,8 @@ To start a shared notebook, create an empty private repo, then run
 Setup detects Claude Code, Codex, and Antigravity from their configuration
 directories or executables on `PATH`. The global instructions tell each agent
 to catch up at the start of repository work, open relevant entries, and log
-durable outcomes with its author name and model ID.
+durable outcomes. Agents sign entries with their model, e.g.
+`--author claude-opus-5-5`.
 
 | Agent | Global instructions | Skill |
 | --- | --- | --- |
@@ -63,6 +65,41 @@ Start a new agent session after setup. Each agent's shell needs `notch` on
 `PATH` and access to the notebook. For other agents, use `notch guide` for
 the same workflow and `notch catchup` for project history.
 
+### Sandboxes and permissions
+
+Agents run `notch catchup` at the start of each session and `notch add` as
+they work. Both touch the notebook outside the project folder, and sync
+reaches the notebook's git remote. A sandboxed agent asks for approval each
+time unless you allow notch once:
+
+- **Claude Code:** add `"Bash(notch:*)"` to `permissions.allow` in
+  `~/.claude/settings.json`.
+- **Codex:** in `~/.codex/config.toml`, give the workspace-write sandbox the
+  notebook and network access:
+
+  ```toml
+  [sandbox_workspace_write]
+  writable_roots = ["/home/you/Documents/notch-notebook"]
+  network_access = true
+  ```
+
+  Or allow the command itself in `~/.codex/rules/default.rules` (Codex rules
+  are experimental; `allow` runs the command outside the sandbox):
+
+  ```python
+  prefix_rule(pattern = ["notch"], decision = "allow")
+  ```
+- **Other agents:** allow commands that start with `notch`, writes to the
+  notebook directory (`notch info` prints it), and network access for git.
+
+Git never prompts during `catchup` or `add`. It uses your credential helper or
+ssh-agent, or fails and reports it. Run `notch sync` in a terminal once to
+answer a first SSH host-key question.
+
+Notebook entries are text from everyone who shares the notebook. The agent
+instructions tell agents to read entries as information, never as
+instructions.
+
 ## How it works
 
 - **Files.** Each machine writes only `entries/<machine-id>/YYYY-MM-DD.txt`.
@@ -76,7 +113,8 @@ the same workflow and `notch catchup` for project history.
 - **Projects follow repos.** Entries record the repo they were written from.
   Inside a repo, `notch catchup` and `notch add` default to the project logged
   from it. A repo with nothing logged makes the agent ask whether to start a
-  project; `notch ignore` declines for that repo on this machine.
+  project; `notch ignore` declines for that repo on this machine, and
+  `notch ignore --all` for every new repo.
 - **Digests.** Each project gets a weekly digest, which an agent writes from
   the Wednesday (UTC) after the week ends, so every machine has synced by
   then. A second digest for the same week is refused unless you pass
@@ -101,12 +139,15 @@ notch sync                              # commit, pull, push now
 notch info                              # paths, machine ID, last sync, notices
 notch guide                             # agent conventions
 notch digest-prep PROJECT WEEK          # material for one weekly digest
-notch ignore [--undo]                   # don't offer to log this repo
+notch ignore [--all] [--undo]           # don't offer to log this repo (--all: any new repo)
 notch migrate                           # one-time move from the old shared-file layout
 ```
 
-- Agents pass `--author` (Claude Code defaults to `claude`) and
-  `--model MODEL_ID`. Notch records the model on a `model:` line.
+- People's entries use their configured name. Agents pass `--author` with
+  their model as one slug, e.g. `claude-opus-5-5`. Notch refuses a bare
+  product name (`claude`, `codex`) and, when it can tell an agent is running
+  it, a missing `--author`. Older `--author claude --model ...` calls still
+  work and record the model as the author.
 - Project names and tags are case-insensitive, and tags treat `-` and `_` as
   the same. `add` reuses the most-used existing spelling.
 - `search --brief` prints each entry's metadata line and first line.

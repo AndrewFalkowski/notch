@@ -2,6 +2,7 @@ import datetime as dt
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -27,6 +28,7 @@ class NotchCliTests(unittest.TestCase):
                 "NB_DIR": self.tmp.name,
                 "NOTCH_AUTHOR": "andrew",
                 "HOME": self.home.name,
+                "USERPROFILE": self.home.name,  # Path.home() on Windows
                 "CLAUDE_CONFIG_DIR": "",
                 "CODEX_HOME": "",
                 "XDG_CONFIG_HOME": str(Path(self.home.name) / ".config"),
@@ -266,11 +268,11 @@ class NotchCliTests(unittest.TestCase):
 
         out = StringIO()
         with redirect_stdout(out):
-            code = cli.main(["--author", "codex", "add", "--project", "skewGP", "--entry", "from global"])
+            code = cli.main(["--author", "gpt-5-codex", "add", "--project", "skewGP", "--entry", "from global"])
 
         self.assertEqual(code, 0)
         text = (self.today_file()).read_text(encoding="utf-8")
-        self.assertIn("codex |", text)
+        self.assertIn("gpt-5-codex |", text)
 
     def test_add_message_alias_still_writes_entry(self):
         root = Path(self.tmp.name)
@@ -314,19 +316,19 @@ class NotchCliTests(unittest.TestCase):
         with redirect_stdout(out):
             code = cli.main([
                 "--author",
-                "codex",
+                "gpt-5-codex",
                 "add",
                 "--project",
                 "skewGP",
                 "--author",
-                "claude",
+                "claude-opus-5-5",
                 "--entry",
                 "from subcommand",
             ])
 
         self.assertEqual(code, 0)
         text = (self.today_file()).read_text(encoding="utf-8")
-        self.assertIn("claude |", text)
+        self.assertIn("claude-opus-5-5 |", text)
 
     def test_search_filters_metadata_tag(self):
         root = Path(self.tmp.name)
@@ -573,12 +575,70 @@ class NotchCliTests(unittest.TestCase):
         _, _, err = self.run_cli("add", "-p", "ALPHA", "--entry", "same project")
         self.assertNotIn("started new project", err)
 
-    def test_default_author_is_claude_inside_claude_code_without_terminal(self):
+    def test_imports_without_posix_only_modules(self):
+        # Windows has no termios, tty, or fcntl; notch must still start there.
+        code = "import sys\nfor name in ('termios', 'tty', 'fcntl'): sys.modules[name] = None\nimport notch.cli"
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_git_runs_without_prompts_unless_at_a_terminal(self):
+        with patch.dict(os.environ, {"SSH_ASKPASS": "/usr/bin/ksshaskpass"}), patch.object(cli.subprocess, "run") as run:
+            cli.run_git(Path(self.tmp.name), "fetch")
+            options = run.call_args.kwargs
+            self.assertEqual(options["stdin"], subprocess.DEVNULL)
+            self.assertTrue(options["start_new_session"])
+            self.assertEqual(options["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(options["env"]["GCM_INTERACTIVE"], "never")
+            self.assertNotIn("SSH_ASKPASS", options["env"])
+            with patch.object(cli, "interactive_git", True):
+                cli.run_git(Path(self.tmp.name), "fetch")
+            self.assertNotIn("start_new_session", run.call_args.kwargs)
+
+    def test_unset_machine_offers_setup_and_writes_nothing(self):
+        home = Path(self.home.name)
+        with patch.dict(os.environ, {"NB_DIR": ""}):
+            code, out, _ = self.run_cli("catchup", "someproject")
+            self.assertEqual(code, 0)
+            self.assertIn("Notch is not set up on this machine", out)
+            self.assertNotIn("No notch project", out)
+            code, _, err = self.run_cli("add", "-p", "one", "--entry", "x")
+            self.assertEqual(code, 2)
+            self.assertIn("not set up", err)
+        self.assertFalse((home / "Documents" / "notch-notebook").exists())
+
+    def test_ignore_all_stops_offering_new_repos(self):
+        with patch.object(cli, "current_repo", return_value=("widget", "widget")):
+            code, out, _ = self.run_cli("catchup")
+            self.assertIn("Ask the user once", out)
+            self.run_cli("ignore", "--all")
+            code, out, _ = self.run_cli("catchup")
+            self.assertEqual(code, 0)
+            self.assertIn("No notch project for repo widget", out)
+            self.assertNotIn("Ask the user", out)
+            self.run_cli("ignore", "--all", "--undo")
+            code, out, _ = self.run_cli("catchup")
+            self.assertIn("Ask the user once", out)
+
+    def test_agents_must_name_their_model_as_author(self):
+        root = Path(self.tmp.name)
+        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k != "NOTCH_AUTHOR"}
         with patch.dict(os.environ, {**env, "CLAUDECODE": "1"}, clear=True), patch("sys.stdin", StringIO("")):
-            self.assertEqual(cli.default_author(), "claude")
-        with patch.dict(os.environ, {**env, "CLAUDECODE": "1", "NOTCH_AUTHOR": "codex"}, clear=True):
-            self.assertEqual(cli.default_author(), "codex")
+            code, _, err = self.run_cli("add", "-p", "one", "--entry", "x")
+            self.assertEqual(code, 2)
+            self.assertIn("who is writing? Pass --author", err)
+            code, _, err = self.run_cli("add", "-p", "one", "--author", "claude", "--entry", "x")
+            self.assertEqual(code, 2)
+            self.assertIn("'claude' names a product, not a model", err)
+            code, out, err = self.run_cli("add", "-p", "one", "--author", "claude-opus-5-5", "--entry", "x")
+            self.assertEqual(code, 0, err)
+            # Instructions written before 0.4 pass the product and the model separately.
+            code, out, err = self.run_cli("add", "-p", "one", "--author", "claude", "--model", "Claude Opus 5.5", "--entry", "y")
+            self.assertEqual(code, 0, err)
+        entries = cli.iter_entries(root)
+        self.assertEqual([(entry.author, entry.model) for entry in entries], [("claude-opus-5-5", None)] * 2)
+        with patch.dict(os.environ, {**env, "NOTCH_AUTHOR": "Andrew"}, clear=True):
+            self.assertEqual(cli.resolve_author(None, None), ("Andrew", None))
 
     def test_search_caps_full_output_but_not_brief(self):
         root = Path(self.tmp.name)
@@ -920,7 +980,7 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertEqual(entry_id, "one-20260301-luna-001")
         self.assertIn("[23:30] andrew", (root / "entries" / "luna" / "2026-03-01.txt").read_text())
 
-    def test_model_line_round_trips_and_agents_are_reminded(self):
+    def test_model_line_round_trips(self):
         root = Path(self.tmp.name)
         (root / ".machine-id").write_text("luna\n", encoding="utf-8")
         with patch.object(cli, "git_context", return_value="repo main@abc1234"):
@@ -931,11 +991,9 @@ class SharedNotebookTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.NotchError, "model must use"):
             self.add(model="bad model")
 
-        code, _, err = self.run_cli("add", "-p", "one", "--author", "codex", "--entry", "x")
-        self.assertEqual(code, 0)
-        self.assertIn("agents should pass --model", err)
-        code, _, err = self.run_cli("add", "-p", "one", "--entry", "x")
-        self.assertNotIn("--model", err)
+        code, _, err = self.run_cli("add", "-p", "one", "--author", "andrew", "--model", "local-llm-7b", "--entry", "x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cli.iter_entries(root)[-1].model, "local-llm-7b")  # kept when the author is not a product
 
     def test_digest_waits_for_grace_period(self):
         self.digest_fixture()  # W03 = 2026-01-12..18
@@ -1072,10 +1130,10 @@ class SharedNotebookTests(unittest.TestCase):
             text = claude_md.read_text()
             self.assertTrue(text.startswith("# Mine\n\nkeep this\n\n<!-- notch:begin"))
             self.assertIn("`notch` skill", text)
-            self.assertIn("--author claude", text)
+            self.assertIn("`claude-opus-5-5`", text)
             codex_instructions = (home / ".codex" / "AGENTS.md").read_text()
             self.assertIn("notch guide", codex_instructions)
-            self.assertIn("--author codex", codex_instructions)
+            self.assertIn("`gpt-5-codex`", codex_instructions)
             codex_skill = home / ".agents" / "skills" / "notch" / "SKILL.md"
             self.assertEqual(codex_skill.read_text(), cli.packaged_skill())
             self.assertIn("How notch works", out)
@@ -1165,7 +1223,7 @@ class SharedNotebookTests(unittest.TestCase):
         google_directory = home / ".gemini"
         instructions = (google_directory / "AGENTS.md").read_text()
         self.assertIn("notch catchup", instructions)
-        self.assertIn("--author antigravity", instructions)
+        self.assertIn("`gemini-3-pro`", instructions)
         skill = google_directory / "config" / "skills" / "notch" / "SKILL.md"
         self.assertEqual(skill.read_text(), cli.packaged_skill())
 
@@ -1181,7 +1239,7 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Claude Code", out)
         profile = home / "claude-profile"
-        self.assertIn("--author claude", (profile / "CLAUDE.md").read_text())
+        self.assertIn("`claude-opus-5-5`", (profile / "CLAUDE.md").read_text())
         self.assertEqual((profile / "skills" / "notch" / "SKILL.md").read_text(), cli.packaged_skill())
         self.assertTrue((home / ".gemini" / "AGENTS.md").is_file())
         self.assertFalse((home / ".codex" / "AGENTS.md").exists())
@@ -1210,7 +1268,7 @@ class SharedNotebookTests(unittest.TestCase):
         instructions = google_instructions.read_text()
         self.assertTrue(instructions.startswith(prefix))
         self.assertTrue(instructions.endswith(suffix))
-        self.assertIn("--author antigravity", instructions)
+        self.assertIn("`gemini-3-pro`", instructions)
         self.assertEqual(instructions.count(cli.BLOCK_BEGIN), 1)
 
     def test_guide_prints_skill_without_frontmatter(self):
