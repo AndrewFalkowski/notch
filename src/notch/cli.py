@@ -260,15 +260,16 @@ def build_parser() -> argparse.ArgumentParser:
     setup = subparsers.add_parser(
         "setup",
         help="set up this machine's notebook and agent integrations",
-        description="Set up notch on this machine. Safe to rerun; with no flags it refreshes the "
-        "integrations for detected agents using the saved notebook settings.",
+        description="Set up notch on this machine. Safe to rerun; with no flags it uses the saved "
+        "notebook settings and refreshes the agent integrations already installed (on the first "
+        "run, it installs them for every detected agent).",
     )
     setup.add_argument("--name", help="your name, used as your author name and in this machine's ID")
     setup.add_argument("--notebook", help="notebook directory (default ~/Documents/notch-notebook)")
     setup.add_argument("--clone", metavar="URL", help="clone a shared notebook repo into the notebook directory")
     setup.add_argument(
         "--agent", action="append", choices=SUPPORTED_AGENTS,
-        help="configure this agent instead of detecting agents (repeatable)",
+        help="set up or refresh only this agent (repeatable); others are left as they are",
     )
     setup.add_argument(
         "--agents-only", action="store_true",
@@ -650,6 +651,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"Author:       {args.author or default_author()}")
     print(f"Machine ID:   {machine_id_status(root)}")
     print(f"Last sync:    {sync_text}")
+    agents = ", ".join(f"{configuration.name} ({status})" for configuration, status in agent_statuses())
+    print(f"Agents:       {agents or 'none detected'}")
     print(f"Update with:  {upgrade_command()}")
     print()
     print("Entries are plain text: entries/<machine>/YYYY-MM-DD.txt in the notebook dir, times in UTC.")
@@ -1866,16 +1869,56 @@ def agent_instruction_paths(configuration: AgentConfiguration) -> list[Path]:
     return paths
 
 
+def agent_status(configuration: AgentConfiguration) -> str | None:
+    """'set up', 'out of date', 'not set up' (detected only), or None (neither set up nor detected).
+
+    An agent counts as set up once its Notch skill or instruction block is installed, so
+    users who chose other agents, or removed the files, are not asked to install it.
+    """
+    skill_path = configuration.skill_path
+    instruction_paths = agent_instruction_paths(configuration)
+    texts = {path: path.read_text(encoding="utf-8") for path in instruction_paths if path.is_file()}
+    if not skill_path.is_file() and not any(BLOCK_BEGIN in text for text in texts.values()):
+        return "not set up" if configuration.detected else None
+    expected = AGENT_INSTRUCTIONS.format(author=configuration.author).rstrip()
+    current = skill_path.is_file() and skill_path.read_text(encoding="utf-8") == packaged_skill()
+    current = current and all(expected in texts.get(path, "") for path in instruction_paths)
+    return "set up" if current else "out of date"
+
+
+def agent_statuses() -> list[tuple[AgentConfiguration, str]]:
+    """Agents that are set up or detected, with agent_status(), or 'unreadable: ERROR'."""
+    statuses = []
+    for configuration in agent_configurations():
+        try:
+            status = agent_status(configuration)
+        except (OSError, UnicodeError) as error:
+            status = f"unreadable: {error}"
+        if status:
+            statuses.append((configuration, status))
+    return statuses
+
+
 def install_agent_configurations(requested: list[str] | None) -> int:
-    configurations = [
-        configuration for configuration in agent_configurations()
-        if (configuration.author in requested if requested else configuration.detected)
-    ]
-    if not configurations:
+    """Install --agent selections; else refresh the agents already set up, or on a first run, the detected ones."""
+    configurations = agent_configurations()
+    status = {configuration.author: text for configuration, text in agent_statuses()}
+    if requested:
+        selected = [configuration for configuration in configurations if configuration.author in requested]
+    else:
+        selected = [
+            configuration for configuration in configurations
+            if status.get(configuration.author) in ("set up", "out of date")
+        ] or [configuration for configuration in configurations if configuration.detected]
+    if not selected:
         print("No supported agent detected. Pass --agent to select one explicitly.")
+    unconfigured = [
+        configuration for configuration in configurations
+        if configuration not in selected and status.get(configuration.author) == "not set up"
+    ]
     skill = packaged_skill()
     failed = False
-    for configuration in configurations:
+    for configuration in selected:
         try:
             action = install_skill(configuration.skill_path, skill)
             print(f"{configuration.name}: {configuration.skill_path} ({action})")
@@ -1886,33 +1929,26 @@ def install_agent_configurations(requested: list[str] | None) -> int:
         except (NotchError, OSError, UnicodeError) as error:
             print(f"notch: {configuration.name} setup failed: {error}", file=sys.stderr)
             failed = True
+    for configuration in unconfigured:
+        print(
+            f"{configuration.name}: found, not set up "
+            f"(add it with `notch setup --agents-only --agent {configuration.author}`)"
+        )
     print("Other agents: use `notch guide` for the workflow and `notch catchup` for project history.")
     return int(failed)
 
 
 def agent_setup_notices() -> list[str]:
-    skill = packaged_skill()
+    """Only integrations already set up: an installed but unconfigured agent is not a problem."""
+    statuses = agent_statuses()
+    stale = [configuration.name for configuration, status in statuses if status == "out of date"]
     notices = []
-    for configuration in agent_configurations():
-        if not configuration.detected:
-            continue
-        try:
-            expected_instructions = AGENT_INSTRUCTIONS.format(author=configuration.author).rstrip()
-            skill_path = configuration.skill_path
-            if (
-                not skill_path.is_file()
-                or skill_path.read_text(encoding="utf-8") != skill
-                or any(
-                    not path.is_file() or expected_instructions not in path.read_text(encoding="utf-8")
-                    for path in agent_instruction_paths(configuration)
-                )
-            ):
-                notices.append(
-                    f"{configuration.name} Notch skill or instructions are missing or out of date. "
-                    f"Run `notch setup --agents-only --agent {configuration.author}`."
-                )
-        except (OSError, UnicodeError) as error:
-            notices.append(f"Could not check {configuration.name} Notch integration: {error}")
+    if stale:
+        subject = f"integration for {stale[0]} is" if len(stale) == 1 else f"integrations for {' and '.join(stale)} are"
+        notices.append(f"The Notch {subject} out of date. Run `notch setup --agents-only`.")
+    for configuration, status in statuses:
+        if status.startswith("unreadable: "):
+            notices.append(f"Could not check {configuration.name} Notch integration: {status.removeprefix('unreadable: ')}")
     return notices
 
 

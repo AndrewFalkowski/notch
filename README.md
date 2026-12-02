@@ -20,7 +20,7 @@ An agent can run `notch setup` for you; it takes only flags. It:
 2. saves your name and the notebook path to `~/.config/notch/config.toml`
 3. gives this machine an ID such as `andrew-luna-8ec2`
 4. installs the same Notch skill and a short global instruction block for each
-   detected agent
+   detected agent (or each `--agent` you pick)
 5. runs a test sync, and explains how Notch works
 
 To start a shared notebook, create an empty private repo, then run
@@ -47,6 +47,12 @@ the marked Notch blocks in existing instruction files.
 Use `--agent` to select clients explicitly, including before their first
 launch. Repeat it to select more than one. Use `--agents-only` to install or
 refresh integrations without changing the notebook configuration or syncing.
+
+Once any integration is installed, a rerun without `--agent` refreshes only the
+agents already set up. It never adds one you left out. Setup output and
+`notch info` list detected agents that are not set up. Notch only warns you
+when an installed integration is out of date. To remove an agent, delete its
+skill file and the marked block.
 
 ```sh
 notch setup --agents-only

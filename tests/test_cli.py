@@ -1081,7 +1081,10 @@ class SharedNotebookTests(unittest.TestCase):
             self.assertIn("How notch works", out)
 
             codex_skill.write_text("previous version", encoding="utf-8")
-            self.assertTrue(any("setup --agents-only --agent codex" in notice for notice in cli.update_notices(notebook)))
+            self.assertIn(
+                "The Notch integration for Codex is out of date. Run `notch setup --agents-only`.",
+                cli.update_notices(notebook),
+            )
             code, out, _ = self.run_cli("setup")  # rerun keeps everything
             self.assertEqual(code, 0, out)
             self.assertEqual(claude_md.read_text(), text)
@@ -1090,6 +1093,47 @@ class SharedNotebookTests(unittest.TestCase):
             self.assertEqual((notebook / ".machine-id").read_text().strip(), machine)
             self.assertIn("(unchanged)", out)
             self.assertEqual(cli.update_notices(notebook), [])
+
+    def test_detected_agents_the_user_did_not_choose_are_offered_once_and_never_nagged(self):
+        home = Path(self.home.name)
+        notebook = home / "nb"
+        (home / ".claude").mkdir()
+        (home / ".codex").mkdir()
+        with patch.dict(os.environ, {"NB_DIR": ""}), patch.object(cli.shutil, "which", return_value=None):
+            code, out, err = self.run_cli("setup", "--name", "Andrew", "--notebook", str(notebook), "--agent", "claude")
+            self.assertEqual(code, 0, err)
+            self.assertIn("Codex: found, not set up (add it with `notch setup --agents-only --agent codex`)", out)
+            self.assertEqual(cli.update_notices(notebook), [])
+
+            code, out, err = self.run_cli("setup")  # a rerun keeps the user's choice
+            self.assertEqual(code, 0, err)
+            self.assertFalse((home / ".codex" / "AGENTS.md").exists())
+            self.assertFalse((home / ".agents").exists())
+            self.assertIn("Claude Code:", out)
+
+            code, out, _ = self.run_cli("info")
+            self.assertIn("Agents:       Claude Code (set up), Codex (not set up)", out)
+            self.assertNotIn("Notices", out)
+
+            claude_skill = home / ".claude" / "skills" / "notch" / "SKILL.md"
+            claude_skill.write_text("previous version", encoding="utf-8")
+            self.assertEqual(
+                cli.update_notices(notebook),
+                ["The Notch integration for Claude Code is out of date. Run `notch setup --agents-only`."],
+            )
+            code, out, err = self.run_cli("setup", "--agents-only")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(claude_skill.read_text(), cli.packaged_skill())
+            self.assertFalse((home / ".codex" / "AGENTS.md").exists())
+            self.assertEqual(cli.update_notices(notebook), [])
+
+            code, _, err = self.run_cli("setup", "--agents-only", "--agent", "codex")  # opting in later
+            self.assertEqual(code, 0, err)
+            self.run_cli("setup", "--agents-only")
+            self.assertEqual(
+                [configuration.author for configuration, status in cli.agent_statuses() if status == "set up"],
+                ["claude", "codex"],
+            )
 
     def test_setup_updates_the_active_codex_home_and_preserves_override_instructions(self):
         home = Path(self.home.name)
