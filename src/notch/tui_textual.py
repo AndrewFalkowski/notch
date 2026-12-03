@@ -46,7 +46,7 @@ def build_textual_tui(*, root: Path, author: str | None):
         raise NotchError("tui requires Textual; reinstall Notch from this source directory") from exc
 
     state = initial_tui_state(root)
-    project_options = state.project_options[:10]
+    project_options = state.project_options
 
     class NotchTui(App[str | None]):
         CSS = """

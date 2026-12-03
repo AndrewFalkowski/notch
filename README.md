@@ -156,7 +156,10 @@ notch migrate                           # one-time move from the old shared-file
 
 ### Entry form
 
-Run `notch` without a subcommand for a compact full-screen entry form:
+Run `notch` without a subcommand for a compact full-screen entry form.
+Inside a Git checkout, the form preselects the project with the most entries
+logged from that repository. If there is no repository match, it defaults to
+the most recent project.
 
 | To | Press |
 | --- | --- |
@@ -167,7 +170,7 @@ Run `notch` without a subcommand for a compact full-screen entry form:
 | Leave the editor, or cancel from the menu | Esc |
 | Save | Ctrl-S, Ctrl-X, or `s` on the save row |
 
-`notch cli` is a prompt-based alternative.
+`notch cli` is a prompt-based alternative with the same project default.
 
 ## Moving an old notebook to the per-machine layout
 

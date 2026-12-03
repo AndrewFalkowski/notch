@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -692,10 +692,50 @@ class NotchCliTests(unittest.TestCase):
         cli.add_entry(project="alpha", entry_type="note", tags="", entry="first")
         cli.add_entry(project="beta", entry_type="note", tags="", entry="second")
 
-        state = cli.initial_tui_state(root)
+        for repository in (None, ("unlogged", "checkout")):
+            with self.subTest(repository=repository), patch.object(cli, "current_repo", return_value=repository):
+                state = cli.initial_tui_state(root)
+                self.assertEqual(state.project_options, ["New project", "beta", "alpha"])
+                self.assertEqual(state.project_options[state.project_index], "beta")
 
-        self.assertEqual(state.project_options[:3], ["New project", "beta", "alpha"])
-        self.assertEqual(state.project_options[state.project_index], "beta")
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_interactive_defaults_to_project_from_repository_subdirectory(self):
+        root = Path(self.tmp.name)
+        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
+        checkout = root / "checkout"
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(
+            ["git", "-C", str(checkout), "remote", "add", "origin", "/repositories/instrumentation.git"],
+            check=True,
+        )
+        subdirectory = checkout / "src"
+        subdirectory.mkdir()
+        with patch.object(cli, "git_context", return_value="instrumentation main@abc1234"):
+            cli.add_entry(project="calibration", entry_type="note", tags="", entry="record the measurements")
+        cli.add_entry(project="documentation", entry_type="note", tags="", entry="review the manual")
+
+        with chdir(subdirectory):
+            application = build_textual_tui(root=root, author="andrew")
+            self.assertEqual(application.project_index, 2)
+            self.assertEqual(application.current_project(), "calibration")
+            with patch.object(cli, "prompt_key", return_value=""), redirect_stdout(StringIO()):
+                self.assertEqual(cli.select_project(root), "calibration")
+
+    def test_initial_tui_state_includes_linked_project_outside_recent_choices(self):
+        root = Path(self.tmp.name)
+        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
+        with patch.object(cli, "git_context", return_value="instrumentation main@abc1234"):
+            cli.add_entry(project="calibration", entry_type="note", tags="", entry="record the measurements")
+        for number in range(1, 10):
+            cli.add_entry(project=f"inspection-{number}", entry_type="note", tags="", entry="record the inspection")
+
+        with patch.object(cli, "current_repo", return_value=("instrumentation", "checkout")):
+            state = cli.initial_tui_state(root)
+
+        self.assertEqual(state.project_options, [
+            "New project", *[f"inspection-{number}" for number in range(9, 1, -1)], "calibration",
+        ])
+        self.assertEqual(state.project_options[state.project_index], "calibration")
 
     def test_textual_tags_space_adds_comma_separator(self):
         self.assertEqual(append_tag_separator("user"), "user, ")

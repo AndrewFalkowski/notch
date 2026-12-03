@@ -708,12 +708,30 @@ def cmd_update_check(args: argparse.Namespace) -> int:
     return 1
 
 
+def interactive_project_choices(root: Path) -> tuple[list[tuple[str, dt.date]], int]:
+    """Return the existing project choices and the default menu number."""
+    entries = iter_entries(root)
+    projects = projects_by_recency(entries)
+    if not projects:
+        return [], 0
+
+    project_limit = 9  # Menu number 0 is reserved for a new project.
+    repository = current_repo(root)
+    linked_projects = repo_projects(entries, repository) if repository else []
+    if not linked_projects:
+        return projects[:project_limit], 1
+
+    default_index = next(index for index, (name, _) in enumerate(projects) if name == linked_projects[0])
+    if default_index < project_limit:
+        return projects[:project_limit], default_index + 1
+    return [*projects[:project_limit - 1], projects[default_index]], project_limit
+
+
 def initial_tui_state(root: Path) -> TuiState:
-    projects = [project for project, _ in recent_projects(root)[:9]]
-    project_options = ["New project", *projects]
+    projects, default_number = interactive_project_choices(root)
     return TuiState(
-        project_options=project_options,
-        project_index=1 if projects else 0,
+        project_options=["New project", *[project for project, _ in projects]],
+        project_index=default_number,
         new_project="",
         type_options=["note", "finding", "result", "todo", "question", "status"],
         type_index=0,
@@ -723,13 +741,13 @@ def initial_tui_state(root: Path) -> TuiState:
 
 
 def select_project(root: Path) -> str:
-    projects = recent_projects(root)[:9]
+    projects, default_number = interactive_project_choices(root)
     options = ["New project", *[project for project, _ in projects]]
     labels = ["New project", *[f"{project}  ({last_used.isoformat()})" for project, last_used in projects]]
     choice = select_from_menu(
         "Project",
         options,
-        default=options[1] if len(options) > 1 else "New project",
+        default=options[default_number],
         labels=labels,
         numbers=list(range(len(options))),
     )
@@ -776,7 +794,10 @@ def select_from_menu(
 
 
 def recent_projects(root: Path) -> list[tuple[str, dt.date]]:
-    entries = list(iter_entries(root))
+    return projects_by_recency(iter_entries(root))
+
+
+def projects_by_recency(entries: list[Entry]) -> list[tuple[str, dt.date]]:
     projects: dict[str, tuple[int, dt.date]] = {}
     for idx, entry in enumerate(entries):
         projects[entry.project.casefold()] = (idx, entry.date)
