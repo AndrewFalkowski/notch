@@ -105,7 +105,9 @@ instructions.
 - **Files.** Each machine writes only `entries/<machine-id>/YYYY-MM-DD.txt`.
   Two machines never edit the same file, so git never has to merge one.
   Notch reads every machine's folder and orders entries by time.
-- **Times.** Entry times and file dates are UTC.
+- **Times.** Files store UTC times and dates. Notch shows them in the
+  machine's time zone, so a late-night entry reads as tonight, though its
+  ID and file carry the UTC date.
 - **Sync.** `notch add` commits and pushes in the background. `notch catchup`
   pulls when the last sync is over an hour old. `notch sync` does both now.
   Sync never asks for credentials, so set up git access (e.g. `gh auth login`)
@@ -134,7 +136,7 @@ notch search --project skewGP --since 7d --brief
 notch search --project skewgp bimodal alpha --limit 5
 notch show skewGP-20260624-luna-003 skewGP-20260624-luna-004
 notch projects                          # projects, their repos and authors
-notch today                             # today's entries (UTC), all machines
+notch today                             # today's entries (local date), all machines
 notch sync                              # commit, pull, push now
 notch info                              # paths, machine ID, last sync, notices
 notch guide                             # agent conventions

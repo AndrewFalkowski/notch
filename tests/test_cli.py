@@ -43,6 +43,9 @@ class NotchCliTests(unittest.TestCase):
         self.git = patch.object(cli, "git_context", return_value=None)
         self.git.start()
         self.addCleanup(self.git.stop)
+        self.zone = patch.object(cli, "local_tz", return_value=dt.timezone.utc)  # output must not depend on the host
+        self.zone.start()
+        self.addCleanup(self.zone.stop)
 
     def today_file(self, machine="luna"):
         return Path(self.tmp.name) / "entries" / machine / f"{cli.utc_today().isoformat()}.txt"
@@ -453,7 +456,7 @@ class NotchCliTests(unittest.TestCase):
         self.assertIn("DIGEST TASK: one 2026-W03 (2026-01-12 to 2026-01-18), 1 entry", out)
         self.assertIn("Digest one 2026-W03: <the week's bottom line", out)
         self.assertIn("notch add --project one --type digest --covers 2026-W03", out)
-        self.assertIn("== Previous digest ==\n---\n[10:00] andrew | one-20260112-luna-002", out)
+        self.assertIn("== Previous digest ==\n---\n[2026-01-12 10:00] andrew | one-20260112-luna-002", out)
         self.assertIn("week three result", out)
         self.assertNotIn("week four todo", out)
 
@@ -1019,6 +1022,33 @@ class SharedNotebookTests(unittest.TestCase):
             entry_id = self.add()
         self.assertEqual(entry_id, "one-20260301-luna-001")
         self.assertIn("[23:30] andrew", (root / "entries" / "luna" / "2026-03-01.txt").read_text(encoding="utf-8"))
+
+    def test_entries_are_shown_in_local_time(self):
+        root = Path(self.tmp.name)
+        (root / "entries" / "luna").mkdir(parents=True)
+        (root / "entries" / "luna" / "2026-03-02.txt").write_text(
+            "---\n[04:30] andrew | one-20260302-luna-001 | one | note | \nlate night\n", encoding="utf-8"
+        )
+        (root / "2026-03-01.txt").write_text(  # notch 0.1 layout: written in local time already
+            "---\n[20:00] andrew | one-20260301-old-001 | one | note | \nevening\n", encoding="utf-8"
+        )
+        mountain = dt.timezone(dt.timedelta(hours=-7))
+        now = dt.datetime(2026, 3, 2, 5, 0, tzinfo=dt.timezone.utc)  # 22:00 on 03-01 in UTC-7
+        with patch.object(cli, "local_tz", return_value=mountain), patch.object(cli, "utc_now", return_value=now):
+            _, shown, _ = self.run_cli("show", "one-20260302-luna-001")
+            _, today, _ = self.run_cli("today")
+            _, since, _ = self.run_cli("search", "--since", "2026-03-01", "--brief")
+            _, recent, _ = self.run_cli("search", "--since", "0d", "--brief")
+            _, projects, _ = self.run_cli("projects")
+
+        self.assertIn("[2026-03-01 21:30] andrew | one-20260302-luna-001", shown)
+        self.assertIn("late night", today)
+        self.assertIn("evening", today)
+        self.assertIn("[2026-03-01 20:00] andrew | one-20260301-old-001", since)
+        self.assertIn("one-20260302-luna-001", recent)
+        self.assertIn("last 2026-03-01", projects)
+        stored = (root / "entries" / "luna" / "2026-03-02.txt").read_text(encoding="utf-8")
+        self.assertIn("[04:30] andrew", stored)  # display only; files keep UTC
 
     def test_model_line_round_trips(self):
         root = Path(self.tmp.name)

@@ -88,7 +88,13 @@ Metadata line fields (in order):
   [HH:MM]  author  |  ID  |  project  |  type  |  tag1, tag2, ...
 
 [HH:MM] is UTC, and the file's date is the UTC date. Entries written by notch
-0.1 used the writer's local time and date.
+0.1 used the writer's local time and date; they sit in old-layout files at the
+notebook root.
+
+Display: notch prints the metadata line with the local date and time instead,
+[YYYY-MM-DD HH:MM] in the reading machine's time zone. Old-layout entries are
+shown as written. `today`, `--since`, and `projects` use local dates. Digest
+weeks stay UTC so every machine agrees on them. IDs keep the UTC date.
 
 Field constraints:
   project   letters, numbers, "_", and "-"; no spaces or slashes.
@@ -314,7 +320,7 @@ Commands:
          ID is missing, after printing the rest.
 
   notch today
-         Today's entries (UTC date) from every machine.
+         Today's entries (local date) from every machine.
 
   notch sync
          Commit, pull, and push now (see GIT SYNC).

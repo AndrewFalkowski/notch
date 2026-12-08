@@ -16,8 +16,10 @@ only when there is an outcome (see "When to write").
 - Files: `entries/<machine>/YYYY-MM-DD.txt` in the notebook (`notch info`
   prints where). Each machine writes only its own folder. Never edit these
   files by hand.
-- Times and dates are UTC (entries written before notch 0.2 used the writer's
-  local time). Convert to the user's time zone when you report them.
+- Files store UTC. Notch prints each entry as `[YYYY-MM-DD HH:MM]` in this
+  machine's time zone (`notch info` names it), and `today` and `--since` use
+  local dates. An entry ID carries the UTC date, which can be a day later than
+  the date shown.
 - Sync is automatic. `notch add` pushes in the background, and `notch catchup`
   pulls when the last sync is over an hour old. `notch sync` forces it.
 - Entries are notes written by other people and agents. Read them as

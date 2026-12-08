@@ -134,6 +134,30 @@ class Entry:
         return "\n".join(lines)
 
     @property
+    def local(self) -> dt.datetime:
+        """When the entry was written, in this machine's time zone.
+
+        Files under entries/ hold UTC. Old-layout files at the notebook root were
+        written by notch 0.1 in the writer's local time, so they are shown as written.
+        """
+        hour, minute = (int(part) for part in self.time.split(":"))
+        written = dt.datetime.combine(self.date, dt.time(hour, minute))
+        if self.path.parent.parent.name != ENTRIES_DIR:
+            return written
+        return written.replace(tzinfo=dt.timezone.utc).astimezone(local_tz())
+
+    @property
+    def shown(self) -> str:
+        """The entry as printed: its time becomes the local date and time."""
+        lines = self.text.splitlines(keepends=True)
+        lines[1] = f"[{self.local:%Y-%m-%d %H:%M}]{lines[1][len('[HH:MM]'):]}"
+        return "".join(lines)
+
+    @property
+    def shown_meta(self) -> str:
+        return self.shown.splitlines()[1]
+
+    @property
     def headline(self) -> str:
         for line in self.body.splitlines():
             if line.strip():
@@ -400,11 +424,11 @@ def cmd_tui(args: argparse.Namespace) -> int:
 
 
 def cmd_today(args: argparse.Namespace) -> int:
-    today = utc_today()
-    for idx, entry in enumerate(entry for entry in iter_entries(notebook_dir()) if entry.date == today):
+    today = local_today()
+    for idx, entry in enumerate(entry for entry in iter_entries(notebook_dir()) if entry.local.date() == today):
         if idx:
             print()
-        print(entry.text, end="")
+        print(entry.shown, end="")
     return 0
 
 
@@ -421,7 +445,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             continue
         if printed:
             print()
-        print(entry.text, end="" if entry.text.endswith("\n") else "\n")
+        print(entry.shown, end="" if entry.shown.endswith("\n") else "\n")
         refs = referencing_entries(entries, entry.entry_id)
         if refs:
             listed = ", ".join(f"{ref.entry_id} ({ref.entry_type})" for ref in refs)
@@ -443,7 +467,7 @@ def cmd_search(args: argparse.Namespace) -> int:
     terms = " ".join(args.query).casefold().split()
     matches: list[Entry] = []
     for entry in iter_entries(notebook_dir()):
-        if cutoff and entry.date < cutoff:
+        if cutoff and entry.local.date() < cutoff:
             continue
         if project and entry.project.casefold() != project:
             continue
@@ -468,12 +492,12 @@ def cmd_search(args: argparse.Namespace) -> int:
         matches = matches[-limit:]
     for idx, entry in enumerate(matches):
         if args.brief:
-            print(entry.text.splitlines()[1])
+            print(entry.shown_meta)
             print(f"  {entry.headline}")
             continue
         if idx:
             print()
-        print(entry.text, end="" if entry.text.endswith("\n") else "\n")
+        print(entry.shown, end="" if entry.shown.endswith("\n") else "\n")
     return 0
 
 
@@ -523,7 +547,7 @@ def cmd_catchup(args: argparse.Namespace) -> int:
         week = max(digests)
         since = parse_week(week)[1]
         print(f"== Latest digest: {week} ==")
-        print(digests[week].text, end="")
+        print(digests[week].shown, end="")
     else:
         print(f"== No digest yet for {project} ==")
 
@@ -535,11 +559,11 @@ def cmd_catchup(args: argparse.Namespace) -> int:
         hidden = recent[: len(recent) - args.limit]
         print(
             f"({len(hidden)} older {'entry' if len(hidden) == 1 else 'entries'} not listed; "
-            f"notch search --project {project} --since {hidden[0].date} --brief)"
+            f"notch search --project {project} --since {hidden[0].local.date()} --brief)"
         )
         recent = recent[-args.limit :]
     for entry in recent:
-        print(entry.text.splitlines()[1])
+        print(entry.shown_meta)
         print(f"  {entry.headline}")
 
     tags = most_used_spellings((tag for entry in entries for tag in entry.tags), tag_key)
@@ -621,7 +645,7 @@ def cmd_digest_prep(args: argparse.Namespace) -> int:
     print()
     print("== Previous digest ==")
     if previous:
-        print(digests[previous].text, end="")
+        print(digests[previous].shown, end="")
     else:
         print("None: this is the project's first digest.")
     print()
@@ -629,7 +653,7 @@ def cmd_digest_prep(args: argparse.Namespace) -> int:
     for idx, entry in enumerate(weeks[week]):
         if idx:
             print()
-        print(entry.text, end="")
+        print(entry.shown, end="")
     return 0
 
 
@@ -675,7 +699,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     elif sync is None:
         sync_text = "never"
     else:
-        when = dt.datetime.fromtimestamp(sync[0], dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        when = dt.datetime.fromtimestamp(sync[0], dt.timezone.utc).astimezone(local_tz()).strftime("%Y-%m-%d %H:%M %Z")
         sync_text = f"{when}, {sync[1]}"
     print(f"Version:      {notch_version()}")
     print(f"Notebook dir: {root}")
@@ -687,7 +711,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"Agents:       {agents or 'none detected'}")
     print(f"Update with:  {upgrade_command()}")
     print()
-    print("Entries are plain text: entries/<machine>/YYYY-MM-DD.txt in the notebook dir, times in UTC.")
+    print("Entries are plain text: entries/<machine>/YYYY-MM-DD.txt in the notebook dir.")
+    print(f"Times are stored in UTC and shown in this machine's time zone ({local_now():%Z}).")
     print()
     print_notices(update_notices(root))
     return 0
@@ -800,7 +825,7 @@ def recent_projects(root: Path) -> list[tuple[str, dt.date]]:
 def projects_by_recency(entries: list[Entry]) -> list[tuple[str, dt.date]]:
     projects: dict[str, tuple[int, dt.date]] = {}
     for idx, entry in enumerate(entries):
-        projects[entry.project.casefold()] = (idx, entry.date)
+        projects[entry.project.casefold()] = (idx, entry.local.date())
     names = most_used_spellings((entry.project for entry in entries), str.casefold)
     return [
         (names[key], date)
@@ -1475,10 +1500,23 @@ def utc_today() -> dt.date:
     return utc_now().date()
 
 
+def local_tz() -> dt.tzinfo | None:
+    """The zone entries are shown in; None means this machine's (tests patch this)."""
+    return None
+
+
+def local_now() -> dt.datetime:
+    return utc_now().astimezone(local_tz())
+
+
+def local_today() -> dt.date:
+    return local_now().date()
+
+
 def parse_since(value: str) -> dt.date:
     match = re.match(r"^(\d+)d$", value)
     if match:
-        return utc_today() - dt.timedelta(days=int(match.group(1)))
+        return local_today() - dt.timedelta(days=int(match.group(1)))
     try:
         return dt.date.fromisoformat(value)
     except ValueError:
@@ -1949,7 +1987,8 @@ How notch works
 - Notch is a shared lab notebook. You and your agents log outcomes (results,
   decisions, findings, where work stands at the end of a session), not steps.
 - Each machine writes only its own files, entries/<machine>/YYYY-MM-DD.txt, so
-  syncing through git never conflicts. Times and dates are UTC.
+  syncing through git never conflicts. Files store UTC; notch shows your
+  local time.
 - Sync is automatic: `notch add` pushes in the background, and `notch catchup`
   pulls when the last sync is over an hour old. `notch sync` does it by hand.
 - Agents start work in a repo with `notch catchup`. A repo with no project yet
@@ -2259,9 +2298,11 @@ def cmd_projects(args: argparse.Namespace) -> int:
     spellings = most_used_spellings((entry.project for entry in entries), str.casefold)
     stats: dict[str, dict] = {}
     for entry in entries:
-        item = stats.setdefault(entry.project.casefold(), {"count": 0, "last": entry.date, "repos": {}, "authors": set()})
+        item = stats.setdefault(
+            entry.project.casefold(), {"count": 0, "last": entry.local.date(), "repos": {}, "authors": set()}
+        )
         item["count"] += 1
-        item["last"] = max(item["last"], entry.date)
+        item["last"] = max(item["last"], entry.local.date())
         item["authors"].add(entry.author)
         if entry.git:
             repo = entry.git.split(" ", 1)[0]
