@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from notch import cli
-from notch.tui_textual import append_tag_separator, build_textual_tui, display_entry_lines, save_tui_entry
 
 REAL_GIT_CONTEXT = cli.git_context
 
@@ -227,6 +226,46 @@ class NotchCliTests(unittest.TestCase):
         entries = cli.parse_entries(text, date=dt.date(2026, 6, 24), path=Path("x"))
 
         self.assertEqual(entries, [])
+
+    def test_legacy_types_still_read_and_are_found_under_the_type_they_merged_into(self):
+        self.write_day(
+            "2026-01-05",
+            ("one-20260105-luna-001", "result", "an old result"),
+            ("one-20260105-luna-002", "question", "an old question"),
+            ("one-20260105-luna-003", "finding", "a finding"),
+            ("one-20260105-luna-004", "decision", "a decision"),
+        )
+
+        types = [entry.entry_type for entry in cli.iter_entries(Path(self.tmp.name))]
+        self.assertEqual(types, ["result", "question", "finding", "decision"])  # kept as written
+        _, findings, _ = self.run_cli("search", "--type", "finding", "--brief")
+        self.assertIn("an old result", findings)
+        self.assertIn("a finding", findings)
+        self.assertNotIn("an old question", findings)
+        _, todos, _ = self.run_cli("search", "--type", "question", "--brief")  # the old name still searches
+        self.assertIn("an old question", todos)
+        self.assertNotIn("a decision", todos)
+
+    def test_add_saves_a_legacy_type_as_the_type_it_merged_into(self):
+        (Path(self.tmp.name) / ".machine-id").write_text("luna\n", encoding="utf-8")
+
+        code, _, err = self.run_cli("add", "--project", "one", "--type", "result", "--entry", "measured")
+        self.assertEqual(code, 0)
+        self.assertIn("type 'result' is now 'finding'", err)
+        code, _, err = self.run_cli("add", "--project", "one", "--type", "decision", "--entry", "chosen")
+        self.assertEqual((code, err), (0, ""))
+
+        text = self.today_file().read_text(encoding="utf-8")
+        self.assertIn("| one | finding |", text)
+        self.assertIn("| one | decision |", text)
+        self.assertNotIn("| result |", text)
+
+    def test_add_rejects_an_unknown_type_and_names_the_current_ones(self):
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()) as err:
+            cli.main(["add", "--project", "one", "--type", "custom", "--entry", "x"])
+
+        self.assertIn("choose note, finding, decision, todo, status or digest", err.getvalue())
+        self.assertNotIn("result", err.getvalue())
 
     def test_add_separates_entries_with_blank_line(self):
         root = Path(self.tmp.name)
@@ -547,6 +586,14 @@ class NotchCliTests(unittest.TestCase):
         self.assertEqual(code, 17)
         cmd_tui.assert_called_once()
 
+    def test_tui_opens_the_reader_with_the_given_author(self):
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True):
+            with patch("notch.reader.main", return_value=0) as run_reader:
+                code = cli.main(["--author", "claude-opus-5-5", "tui"])
+
+        self.assertEqual(code, 0)
+        run_reader.assert_called_once_with(author="claude-opus-5-5")
+
     def test_default_command_without_terminal_prints_help(self):
         with patch("notch.cli.interactive_terminal", return_value=False), patch("notch.cli.cmd_tui") as cmd_tui:
             code, out, _ = self.run_cli()
@@ -657,50 +704,6 @@ class NotchCliTests(unittest.TestCase):
         _, out, _ = self.run_cli("search", "-p", "one", "--brief")
         self.assertEqual(out.count("\n  entry "), 25)
 
-    def test_tui_save_helper_writes_existing_project_entry(self):
-        root = Path(self.tmp.name)
-        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
-
-        entry_id = save_tui_entry(
-            project="skewGP",
-            entry_type="finding",
-            tags="exp3",
-            entry="from textual",
-            author="codex",
-        )
-
-        self.assertIn("skewGP-", entry_id)
-        text = (self.today_file()).read_text(encoding="utf-8")
-        self.assertIn("| skewGP | finding | exp3", text)
-        self.assertIn("from textual", text)
-
-    def test_tui_save_helper_trims_project_value(self):
-        root = Path(self.tmp.name)
-        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
-
-        save_tui_entry(
-            project=" new-project ",
-            entry_type="note",
-            tags="",
-            entry="new project entry",
-            author="codex",
-        )
-
-        text = (self.today_file()).read_text(encoding="utf-8")
-        self.assertIn("| new-project | note |", text)
-
-    def test_initial_tui_state_uses_recent_project_default(self):
-        root = Path(self.tmp.name)
-        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
-        cli.add_entry(project="alpha", entry_type="note", tags="", entry="first")
-        cli.add_entry(project="beta", entry_type="note", tags="", entry="second")
-
-        for repository in (None, ("unlogged", "checkout")):
-            with self.subTest(repository=repository), patch.object(cli, "current_repo", return_value=repository):
-                state = cli.initial_tui_state(root)
-                self.assertEqual(state.project_options, ["New project", "beta", "alpha"])
-                self.assertEqual(state.project_options[state.project_index], "beta")
-
     @unittest.skipUnless(shutil.which("git"), "git not installed")
     def test_interactive_defaults_to_project_from_repository_subdirectory(self):
         root = Path(self.tmp.name)
@@ -718,108 +721,8 @@ class NotchCliTests(unittest.TestCase):
         cli.add_entry(project="documentation", entry_type="note", tags="", entry="review the manual")
 
         with chdir(subdirectory):
-            application = build_textual_tui(root=root, author="andrew")
-            self.assertEqual(application.project_index, 2)
-            self.assertEqual(application.current_project(), "calibration")
             with patch.object(cli, "prompt_key", return_value=""), redirect_stdout(StringIO()):
                 self.assertEqual(cli.select_project(root), "calibration")
-
-    def test_initial_tui_state_includes_linked_project_outside_recent_choices(self):
-        root = Path(self.tmp.name)
-        (root / ".machine-id").write_text("luna\n", encoding="utf-8")
-        with patch.object(cli, "git_context", return_value="instrumentation main@abc1234"):
-            cli.add_entry(project="calibration", entry_type="note", tags="", entry="record the measurements")
-        for number in range(1, 10):
-            cli.add_entry(project=f"inspection-{number}", entry_type="note", tags="", entry="record the inspection")
-
-        with patch.object(cli, "current_repo", return_value=("instrumentation", "checkout")):
-            state = cli.initial_tui_state(root)
-
-        self.assertEqual(state.project_options, [
-            "New project", *[f"inspection-{number}" for number in range(9, 1, -1)], "calibration",
-        ])
-        self.assertEqual(state.project_options[state.project_index], "calibration")
-
-    def test_textual_tags_space_adds_comma_separator(self):
-        self.assertEqual(append_tag_separator("user"), "user, ")
-        self.assertEqual(append_tag_separator("user,"), "user, ")
-        self.assertEqual(append_tag_separator("user, "), "user, ")
-        self.assertEqual(append_tag_separator(""), "")
-
-    def test_textual_entry_up_down_stay_in_entry_editor(self):
-        app = build_textual_tui(root=Path(self.tmp.name), author="codex")
-        app.active = 3
-        app.entry = "one\ntwo\nthree"
-        app.entry_cursor = len("one\ntwo")
-
-        self.assertTrue(app.handle_key("up", None))
-        self.assertEqual(app.active, 3)
-        self.assertEqual(app.entry_cursor_line(), 0)
-
-        self.assertTrue(app.handle_key("down", None))
-        self.assertEqual(app.active, 3)
-        self.assertEqual(app.entry_cursor_line(), 1)
-
-    def test_textual_entry_view_keeps_bottom_cursor_line_visible(self):
-        app = build_textual_tui(root=Path(self.tmp.name), author="codex")
-        app.active = 3
-        app.entry = "\n".join(str(idx) for idx in range(9))
-        app.entry_cursor = len(app.entry)
-
-        rendered = app.entry_text().plain
-
-        self.assertNotIn("arrows move cursor", rendered)
-        self.assertNotIn("> 0", rendered)
-        self.assertIn("> 7", rendered)
-        self.assertIn("> 8", rendered)
-
-    def test_textual_entry_view_scrolls_for_wrapped_current_line(self):
-        app = build_textual_tui(root=Path(self.tmp.name), author="codex")
-        app.active = 3
-        app.entry_wrap_width = lambda: 10
-        app.entry = "x" * 85
-        app.entry_cursor = len(app.entry)
-
-        rendered = app.entry_text().plain
-
-        self.assertEqual(app.entry_scroll, 3)
-        self.assertEqual(rendered.count("\n"), 6)
-        self.assertIn("> xxxxx", rendered)
-
-    def test_textual_entry_view_shows_final_newline_cursor_row(self):
-        app = build_textual_tui(root=Path(self.tmp.name), author="codex")
-        app.active = 3
-        app.entry_wrap_width = lambda: 10
-        app.entry = "\n".join(str(idx) for idx in range(7))
-        app.entry_cursor = len(app.entry)
-
-        app.insert_entry("\n")
-        rendered = app.entry_text().plain
-
-        self.assertEqual(app.entry_scroll, 2)
-        self.assertNotIn("> 0", rendered)
-        self.assertIn("> 6", rendered)
-        self.assertTrue(rendered.endswith(">  "))
-
-    def test_display_entry_lines_tracks_wrapped_source_offsets(self):
-        lines = display_entry_lines("abcdef\ng", 3)
-
-        self.assertEqual([(line.text, line.start, line.end) for line in lines], [
-            ("abc", 0, 3),
-            ("def", 3, 6),
-            ("g", 7, 8),
-        ])
-
-    def test_display_entry_lines_wraps_on_words_when_possible(self):
-        lines = display_entry_lines("alpha beta gamma", 10)
-
-        self.assertEqual([line.text for line in lines], ["alpha beta", "gamma"])
-        self.assertEqual([(line.start, line.end) for line in lines], [(0, 11), (11, 16)])
-
-    def test_display_entry_lines_hard_wraps_long_words(self):
-        lines = display_entry_lines("alphabetagamma", 5)
-
-        self.assertEqual([line.text for line in lines], ["alpha", "betag", "amma"])
 
     def test_update_check_prompts_and_runs_update(self):
         source = Path(self.tmp.name)

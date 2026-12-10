@@ -20,7 +20,7 @@ from textual.reactive import reactive
 from textual.suggester import SuggestFromList
 from textual.widget import Widget
 from textual.content import Content
-from textual.events import DescendantFocus, Resize
+from textual.events import DescendantBlur, DescendantFocus, Resize
 from textual.markup import escape
 from textual.screen import ModalScreen
 from textual.theme import Theme
@@ -28,43 +28,36 @@ from textual.widgets import ContentSwitcher, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from .cli import (
-    AGENT_AUTHORS, ENTRY_TYPE_DESCRIPTIONS, ID_RE, Entry, NotchError, add_entry, current_repo, iter_entries,
-    local_today, notebook_dir, repo_projects,
+    AGENT_AUTHORS, ENTRY_TYPE_DESCRIPTIONS, ID_RE, Entry, NotchError, add_entry, current_repo, current_type,
+    iter_entries, local_today, most_used_spellings, notebook_dir, repo_projects,
 )
 
 READ_WIDTH = 80  # longest line in the entry pane, for comfortable reading
 
-# Two themes, both wood: walnut (dark) and birch (light). Built in OKLCH around
-# one warm hue (55-80°), with low chroma for large areas and a single, softened
-# accent. No pure black or white. Body text is clear but below maximum contrast
-# (WCAG ~12.5:1, APCA Lc 84-93); muted text and the accent stay at 4.5:1 or more
-# on every background they appear on, the selection included.
-# Roles: background, surface (bars, hover), panel (dividers, quiet selection),
-# notch-selection (the focused row), foreground, text-muted, primary (the accent).
+# One theme, walnut: a warm charcoal built in OKLCH around one hue (55-85°), with
+# low chroma for large areas and one soft amber accent. No pure black or white,
+# and the foreground stops short of the brightest, so long reading stays easy.
+# Text comes in three strengths, each plainly apart from the next on every fill
+# it sits on (WCAG ratios; APCA agrees on the order):
+#   foreground   what is read: 12:1 or more on the background, 8:1 on any fill
+#   text-muted   labels and details: 7:1 or more on the background, 4.5:1 on any fill
+#   notch-faint  placeholders and hints, meant to look unwritten: 3.3:1 or more on a field
+# tests/test_reader.py holds the theme to these numbers.
+# Fills, darkest to lightest: background, surface (bars, fields), panel (hover,
+# dividers, the focused field, quiet selection), notch-selection (the focused
+# row). primary is the accent.
 THEMES = [
     Theme(
         name="walnut",
-        primary="#e2ae75",
-        secondary="#b6a695",
-        accent="#e2ae75",
-        foreground="#e6dbc8",
-        background="#1e1813",
-        surface="#261f19",
-        panel="#342a23",
+        primary="#e0b07c",
+        secondary="#b3aa9e",
+        accent="#e0b07c",
+        foreground="#e8e1d6",
+        background="#201d1a",
+        surface="#2a2623",
+        panel="#36312d",
         dark=True,
-        variables={"text-muted": "#b6a695", "notch-selection": "#3f3224"},
-    ),
-    Theme(
-        name="birch",
-        primary="#964c20",
-        secondary="#695749",
-        accent="#964c20",
-        foreground="#3b2b21",
-        background="#f8f3e9",
-        surface="#f0e8dc",
-        panel="#e6dbca",
-        dark=False,
-        variables={"text-muted": "#695749", "notch-selection": "#e7d7c7"},
+        variables={"text-muted": "#b3aa9e", "notch-faint": "#8c8378", "notch-selection": "#443a30"},
     ),
 ]
 
@@ -88,12 +81,15 @@ class Notebook:
     by_id: dict[str, Entry] = field(default_factory=dict)
     mentions: dict[str, list[str]] = field(default_factory=dict)  # id -> ids its text refers to
     mentioned_by: dict[str, list[str]] = field(default_factory=dict)  # id -> ids that refer to it
+    spellings: dict[str, str] = field(default_factory=dict)  # casefolded project -> its most used spelling
 
     @classmethod
     def load(cls, root: Path) -> "Notebook":
         book = cls(root)
-        book.entries = list(reversed(iter_entries(root)))
+        oldest_first = iter_entries(root)
+        book.entries = list(reversed(oldest_first))
         book.by_id = {entry.entry_id: entry for entry in book.entries}
+        book.spellings = most_used_spellings((entry.project for entry in oldest_first), str.casefold)
         for entry in book.entries:
             seen: list[str] = []
             for found in ID_RE.findall(entry.body):
@@ -104,18 +100,31 @@ class Notebook:
                 book.mentioned_by.setdefault(target, []).append(entry.entry_id)
         return book
 
+    def spelling(self, project: str) -> str:
+        """A project's name as most entries spell it: names that differ only in case are one project."""
+        return self.spellings.get(project.casefold(), project)
+
     def projects(self) -> list[tuple[str, int, dt.date]]:
         """Projects with their entry count and latest date, most recently active first."""
         info: dict[str, tuple[int, dt.date]] = {}
         for entry in self.entries:
-            count, latest = info.get(entry.project, (0, entry.date))
-            info[entry.project] = (count + 1, max(latest, entry.date))
-        return sorted(((name, count, latest) for name, (count, latest) in info.items()), key=lambda row: row[2], reverse=True)
+            day = entry.local.date()
+            count, latest = info.get(entry.project.casefold(), (0, day))
+            info[entry.project.casefold()] = (count + 1, max(latest, day))
+        rows = [(self.spellings[key], count, latest) for key, (count, latest) in info.items()]
+        return sorted(rows, key=lambda row: row[2], reverse=True)
 
 
 def matches(entry: Entry, terms: list[str]) -> bool:
-    haystack = " ".join([entry.body, entry.author, entry.project, entry.entry_type, entry.entry_id, *entry.tags]).casefold()
+    kinds = {entry.entry_type, current_type(entry.entry_type)}  # "finding" also finds an old "result"
+    haystack = " ".join([entry.body, entry.author, entry.project, entry.entry_id, *kinds, *entry.tags]).casefold()
     return all(term in haystack for term in terms)
+
+
+def project_row(name: str, count: int, latest: dt.date | None) -> Content:
+    """A project in a list of projects: its name, then how much is in it and how recently."""
+    when = f"last {latest.day} {latest:%b}" if latest else ""
+    return Content.assemble(Content(f"{name:<20}"), Content.styled(f"{count:>4} entries   {when}", "$text-muted"))
 
 
 AGENT_PREFIXES = ("claude", "gpt", "gemini", "codex", "llama", "mistral", "qwen", "deepseek")
@@ -179,20 +188,27 @@ class Reader(VerticalScroll):
 
 
 class TypePicker(Widget, can_focus=True):
-    """The entry type as a row of words: ←→ or a click chooses."""
+    """The entry type as a row of chips: ←→ or a click chooses."""
 
-    TYPES = list(ENTRY_TYPE_DESCRIPTIONS)  # note, finding, result, todo, question, status
+    TYPES = list(ENTRY_TYPE_DESCRIPTIONS)  # note, finding, decision, todo, status
     BINDINGS = [Binding("left", "move(-1)", show=False), Binding("right", "move(1)", show=False)]
     value: reactive[str] = reactive("note")
 
     def render(self) -> Content:
+        chosen = "bold $background on $primary" if self.has_focus else "bold $foreground on $notch-selection"
         parts = []
         for name in self.TYPES:
             if name == self.value:
-                parts.append(Content.styled(f" {name} ", "bold $foreground on $notch-selection"))
+                parts.append(Content.styled(f" {name} ", chosen))
             else:
-                parts.append(Content.from_markup(f"[@click=pick('{name}')] {name} [/]").stylize("$text-muted"))
+                parts.append(Content.from_markup(f"[@click=pick('{name}')] {name} [/]").stylize("$text-muted on $surface"))
         return Content(" ").join(parts)
+
+    def on_focus(self) -> None:
+        self.refresh()
+
+    def on_blur(self) -> None:
+        self.refresh()
 
     def action_move(self, step: int) -> None:
         self.value = self.TYPES[(self.TYPES.index(self.value) + step) % len(self.TYPES)]
@@ -203,9 +219,13 @@ class TypePicker(Widget, can_focus=True):
 
 
 class ProjectInput(Input):
-    """The project field. Typing shows an existing project name in grey; tab takes it."""
+    """Where the project name is typed. An existing name shows ahead of the cursor, dimmed; tab takes it."""
 
-    BINDINGS = [Binding("tab", "complete_or_next", show=False)]
+    BINDINGS = [
+        Binding("tab", "complete_or_next", show=False),
+        Binding("down", "choose(1)", show=False),
+        Binding("up", "choose(-1)", show=False),
+    ]
 
     @property
     def suggesting(self) -> bool:
@@ -221,6 +241,89 @@ class ProjectInput(Input):
         else:
             self.screen.focus_next()
 
+    def action_choose(self, step: int) -> None:
+        self.query_ancestor(ProjectField).move(step)
+
+
+class ProjectMenu(OptionList, can_focus=False):
+    """The projects to choose from. It never takes focus: the keys stay with the field above it."""
+
+
+class ProjectField(Vertical):
+    """The project field. While it has focus the projects are listed under it, over the form.
+
+    Typing narrows the list to the names that contain what was typed; ↑↓ or a click
+    puts a project in the field. A name that is not in the list starts a new project.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.projects: list[tuple[str, int, dt.date]] = []
+
+    def compose(self) -> ComposeResult:
+        yield ProjectInput(id="f-project", compact=True)
+        yield ProjectMenu(id="project-menu")
+
+    def set(self, project: str, projects: list[tuple[str, int, dt.date]]) -> None:
+        self.projects = projects
+        field = self.query_one(ProjectInput)
+        field.suggester = SuggestFromList([name for name, _, _ in projects], case_sensitive=False)
+        self.put(project)
+
+    def put(self, project: str) -> None:
+        """Set the field without narrowing the list to that name."""
+        field = self.query_one(ProjectInput)
+        with field.prevent(Input.Changed):
+            field.value = project
+        field.cursor_position = len(project)
+
+    def list_projects(self, containing: str = "") -> None:
+        field, menu = self.query_one(ProjectInput), self.query_one(ProjectMenu)
+        wanted = containing.casefold()
+        shown = [row for row in self.projects if wanted in row[0].casefold()]
+        menu.clear_options()
+        if shown:
+            menu.add_options([Option(project_row(*row), id=row[0]) for row in shown])
+        elif containing.strip():
+            menu.add_option(Option(Content.styled("a new project", "$text-muted"), disabled=True))
+        names = [name.casefold() for name, _, _ in shown]
+        menu.highlighted = names.index(field.value.casefold()) if field.value.casefold() in names else None
+        self.set_class(bool(menu.option_count), "open")
+
+    def move(self, step: int) -> None:
+        menu = self.query_one(ProjectMenu)
+        names = [option.id for option in menu.options if option.id]
+        if not names or not self.has_class("open"):
+            return
+        at = menu.highlighted
+        at = (0 if step > 0 else len(names) - 1) if at is None else min(max(at + step, 0), len(names) - 1)
+        menu.highlighted = at
+        self.put(names[at])
+        self.query_one(ProjectInput).select_all()  # as on arriving in the field: typing now replaces the name
+
+    def on_descendant_focus(self, event: DescendantFocus) -> None:
+        self.list_projects()
+
+    def on_descendant_blur(self, event: DescendantBlur) -> None:
+        self.remove_class("open")
+
+    @on(Input.Changed)
+    def typed(self, event: Input.Changed) -> None:
+        if event.input.has_focus:
+            self.list_projects(event.value)
+
+    @on(Input.Submitted)
+    def entered(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.screen.focus_next()
+
+    @on(OptionList.OptionSelected)
+    def clicked(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if event.option.id:
+            self.put(event.option.id)
+            self.screen.focus_next()
+
 
 class Composer(Vertical):
     """Writing a new entry: project, type and tags above the text."""
@@ -230,20 +333,24 @@ class Composer(Vertical):
             yield Static(Content.styled("New entry", "bold $primary"), id="form-title")
             with Horizontal(classes="field"):
                 yield Static("Project", classes="label")
-                yield ProjectInput(id="f-project", compact=True)
+                yield ProjectField(id="project-field")
             with Horizontal(classes="field"):
                 yield Static("Type", classes="label")
                 yield TypePicker(id="f-type")
             with Horizontal(classes="field"):
                 yield Static("Tags", classes="label")
-                yield Input(id="f-tags", placeholder="comma separated, optional", compact=True)
-            yield TextArea(id="f-text", soft_wrap=True, tab_behavior="focus", show_line_numbers=False, compact=True)
+                yield Input(id="f-tags", placeholder="topics, comma separated", compact=True)
+            yield TextArea(id="f-text", soft_wrap=True, tab_behavior="focus", show_line_numbers=False, compact=True,
+                           placeholder="Entry text...")
             yield Static(id="f-status")
 
-    def start(self, project: str, projects: list[str]) -> None:
-        field = self.query_one("#f-project", Input)
-        field.value = project
-        field.suggester = SuggestFromList(projects, case_sensitive=False)
+    def on_descendant_focus(self, event: DescendantFocus) -> None:
+        # :focus-within would do, but Textual does not restyle the label when it changes.
+        for field in self.query(".field"):
+            field.set_class(field in event.widget.ancestors, "active")
+
+    def start(self, project: str, projects: list[tuple[str, int, dt.date]]) -> None:
+        self.query_one(ProjectField).set(project, projects)
         self.query_one("#f-tags", Input).value = ""
         self.query_one(TypePicker).value = "note"
         self.query_one(TextArea).text = ""
@@ -274,24 +381,16 @@ class ProjectPicker(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         total = sum(count for _, count, _ in self.projects)
-        options = [Option(self.row("All Projects", total, None), id="")]
-        options += [Option(self.row(name, count, latest), id=name) for name, count, latest in self.projects]
+        options = [Option(project_row("All Projects", total, None), id="")]
+        options += [Option(project_row(name, count, latest), id=name) for name, count, latest in self.projects]
         with Vertical(id="picker"):
             yield Static(Content.styled("Show project", "bold"), id="picker-title")
             yield OptionList(*options, id="picker-list")
 
-    @staticmethod
-    def row(name: str, count: int, latest: dt.date | None) -> Content:
-        when = f"last {latest.day} {latest:%b}" if latest else ""
-        return Content.assemble(
-            Content(f"{name:<20}"),
-            Content.styled(f"{count:>4} entries   {when}", "$text-muted"),
-        )
-
     def on_mount(self) -> None:
         picker = self.query_one("#picker-list", OptionList)
         ids = [""] + [name for name, _, _ in self.projects]
-        picker.highlighted = ids.index(self.current or "")
+        picker.highlighted = ids.index(self.current) if self.current in ids else 0
 
     @on(OptionList.OptionSelected)
     def chosen(self, event: OptionList.OptionSelected) -> None:
@@ -302,24 +401,65 @@ class ProjectPicker(ModalScreen[str | None]):
             self.dismiss(None)
 
 
+class ButtonBar(Widget):
+    """One line of buttons and hints. The button under the mouse fills with the accent; hints do nothing.
+
+    Drawn here rather than with @click markup, because Textual gives every link one colour and the
+    footer's keys and labels differ.
+    """
+
+    hovered: reactive[int | None] = reactive(None)
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.items: list[tuple[Content, str | None]] = []  # (text at rest, action or None for a hint)
+        self.spans: list[tuple[int, int, int]] = []  # (first column, end column, item) of each button
+
+    def show(self, items: list[tuple[Content, str | None]]) -> None:
+        self.items = items
+        self.spans = []
+        x = 0
+        for i, (text, action) in enumerate(items):
+            if action:
+                self.spans.append((x, x + text.cell_length, i))
+            x += text.cell_length + 1
+        self.hovered = None
+        self.refresh()
+
+    def render(self) -> Content:
+        return Content(" ").join(
+            Content.styled(text.plain, "bold $background on $primary") if i == self.hovered else text
+            for i, (text, _) in enumerate(self.items)
+        )
+
+    def item_at(self, event) -> int | None:
+        offset = event.get_content_offset(self)
+        if offset is None or offset.y:
+            return None
+        return next((i for start, end, i in self.spans if start <= offset.x < end), None)
+
+    def on_mouse_move(self, event) -> None:
+        self.hovered = self.item_at(event)
+
+    def on_leave(self, event) -> None:
+        self.hovered = None
+
+    async def on_click(self, event) -> None:
+        i = self.item_at(event)
+        if i is not None:
+            await self.run_action(self.items[i][1])
+
+
 class NotchReader(App[None]):
     TITLE = "notch"
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { background: $background; color: $foreground; }
 
-    /* Clickable text: no underline at rest, a soft block under the mouse. */
-    #where, #footer {
-        link-style: none;
-        link-color: $foreground;
-        link-background: transparent;
-        link-style-hover: none;
-        link-color-hover: $foreground;
-        link-background-hover: $panel;
-    }
+    ButtonBar { height: 1; }
 
     /* Text sits 2 columns from both edges of the list; the scrollbar's column counts as space. */
-    #list-head { height: 1; margin: 1 0 0 0; padding: 0 2; }
+    #list-head { height: 1; margin: 1 0 0 0; padding: 0 2 0 1; }  /* the name's button brings its own leading space */
     #where { width: 1fr; }
     #count { width: auto; color: $text-muted; }
 
@@ -328,6 +468,11 @@ class NotchReader(App[None]):
     #left { width: 42%; min-width: 36; border-right: vkey $panel; }
     #search { display: none; height: 1; border: none; margin: 1 2 0 2; padding: 0 0; background: $panel; color: $foreground; }
     #search.open { display: block; }
+
+    /* What a field shows before anything is typed is a hint, not text: plainly dimmer than both. */
+    Input > .input--placeholder, Input > .input--suggestion { color: $notch-faint; }
+    Input > .input--selection { background: $foreground 22%; color: $foreground; }
+    Input > .input--cursor { background: $primary; color: $background; }
 
     OptionList {
         background: $background;
@@ -343,11 +488,11 @@ class NotchReader(App[None]):
     }
     OptionList:focus { background-tint: transparent; }
     OptionList > .option-list--option-disabled { color: $foreground; }
-    OptionList > .option-list--option-hover { background: $surface; }
+    OptionList > .option-list--option-hover { background: $panel; }
     OptionList > .option-list--option-highlighted { background: $panel; color: $foreground; text-style: none; }
     OptionList:focus > .option-list--option-highlighted { background: $notch-selection; color: $foreground; text-style: none; }
 
-    Index { height: 1fr; padding: 1 0 1 1; }
+    Index { width: 100%; height: 1fr; padding: 1 0 1 1; }  /* 100%, not 1fr: an fr width would shrink by the search box's margins */
     Index > .option-list--option { padding: 0 1; }
 
     #right { width: 1fr; }
@@ -376,18 +521,41 @@ class NotchReader(App[None]):
     #form-title { margin-bottom: 1; }
     .field { height: 1; margin-bottom: 1; }
     .label { width: 10; color: $text-muted; }
+    .field.active .label { color: $primary; }  /* the field being written to */
     #form Input { width: 1fr; background: $surface; color: $foreground; padding: 0 1; }
     #form Input:focus { background: $panel; }
-    #form Input > .input--placeholder, #form Input > .input--suggestion { color: $text-muted; }
-    TypePicker { width: 1fr; height: 1; link-style: none; link-color: $text-muted; link-background-hover: $panel; link-color-hover: $foreground; link-style-hover: none; }
-    TypePicker:focus { background: $surface; }
+    TypePicker { width: 1fr; height: 1; link-style: none; link-color: $text-muted; link-background: $surface; link-background-hover: $notch-selection; link-color-hover: $foreground; link-style-hover: none; }
+
+    /* The project list hangs under its field, over the rest of the form, and takes no room in it. */
+    #project-field { width: 1fr; height: 1; }
+    ProjectMenu {
+        display: none;
+        overlay: screen;
+        constrain: none inside;
+        height: auto;
+        max-height: 8;
+        padding: 0;
+        background: $panel;
+        scrollbar-gutter: auto;
+        scrollbar-background: $panel;
+        scrollbar-background-hover: $panel;
+        scrollbar-background-active: $panel;
+        scrollbar-color: $text-muted;
+    }
+    #project-field.open ProjectMenu { display: block; }
+    ProjectMenu > .option-list--option { padding: 0 1; }
+    ProjectMenu > .option-list--option-disabled { color: $text-muted; }
+    ProjectMenu > .option-list--option-hover { background: $notch-selection; }
+    ProjectMenu > .option-list--option-highlighted { background: $notch-selection; color: $foreground; text-style: none; }
     #f-text { height: 1fr; margin-top: 1; padding: 1 2; background: $surface; color: $foreground; }
     #f-text:focus { background: $surface; }
     #f-text > .text-area--cursor-line { background: $surface; }
     #f-text > .text-area--cursor { background: $primary; color: $background; }
+    #f-text > .text-area--placeholder { color: $notch-faint; }
     #f-status { height: 1; margin-top: 1; }
 
-    #footer { height: 1; padding: 0 2; background: $surface; color: $text-muted; }
+    /* The footer shares the background: terminals that paint their padding in the last row's colour then show no band. */
+    #footer { padding: 0 1; background: $background; color: $text-muted; }
 
     ProjectPicker { align: center middle; background: $background 70%; }
     #picker { width: 60; height: auto; max-height: 80%; padding: 1 3; background: $surface; border: round $panel; }
@@ -399,15 +567,15 @@ class NotchReader(App[None]):
         Binding("ctrl+c", "force_quit", show=False, priority=True),
         Binding("slash", "search", show=False),
         Binding("p", "pick_project", show=False),
-        Binding("t", "next_theme", show=False),
         Binding("backspace", "back", show=False),
         Binding("escape", "escape", show=False),
         Binding("n", "new_entry", show=False),
         Binding("ctrl+s", "save_entry", show=False, priority=True),
     ]
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, author: str | None = None) -> None:
         super().__init__()
+        self.author = author  # None: the configured name
         self.book = Notebook.load(root)
         self.project: str | None = self.default_project(root)
         self.query_text = ""
@@ -417,7 +585,7 @@ class NotchReader(App[None]):
         self.discard_armed = False
 
     def get_theme_variable_defaults(self) -> dict[str, str]:
-        return {"notch-selection": THEMES[0].variables["notch-selection"]}
+        return {name: THEMES[0].variables[name] for name in ("notch-faint", "notch-selection")}
 
     def default_project(self, root: Path) -> str | None:
         """The current repo's project, if it has entries; otherwise all projects."""
@@ -428,7 +596,7 @@ class NotchReader(App[None]):
         if repo is None:
             return None
         projects = repo_projects(self.book.entries, repo)
-        return projects[0] if projects else None
+        return self.book.spelling(projects[0]) if projects else None
 
     # ---- layout -------------------------------------------------------------
 
@@ -436,7 +604,7 @@ class NotchReader(App[None]):
         with Horizontal(id="main"):
             with Vertical(id="left"):
                 with Horizontal(id="list-head"):
-                    yield Static(id="where")
+                    yield ButtonBar(id="where")
                     yield Static(id="count")
                 yield Input(placeholder="search", id="search")
                 yield Index(id="index")
@@ -447,7 +615,7 @@ class NotchReader(App[None]):
                         yield Static(id="body")
                         yield Links(id="links")
                 yield Composer(id="composer")
-        yield Static(id="footer")
+        yield ButtonBar(id="footer")
 
     def on_mount(self) -> None:
         for theme in THEMES:
@@ -537,7 +705,7 @@ class NotchReader(App[None]):
         return "No entries yet."
 
     def meta_content(self, entry: Entry) -> Content:
-        """Date, project·author, ID, git and the like, then tags; the entry text follows."""
+        """Date, project·author, ID, git and the like, then the type and tags; the entry text follows."""
         lines = [
             Content.styled(f"{entry.local:%A %-d %B %Y, %H:%M}", "bold"),
             Content.assemble(Content(entry.project), Content.styled("·", "$text-muted"), Content(entry.author)),
@@ -549,8 +717,9 @@ class NotchReader(App[None]):
             lines.append(Content.styled(f"covers {entry.covers}", "$text-muted"))
         if entry.model and entry.model != entry.author:
             lines.append(Content.styled(f"model {entry.model}", "$text-muted"))
-        if entry.tags:
-            lines.append(Content.styled(" ".join(f"#{tag}" for tag in entry.tags), "$primary"))
+        kind = Content(current_type(entry.entry_type))  # what the entry is, then what it is about
+        tags = Content.styled(" ".join(f"#{tag}" for tag in entry.tags), "$primary")
+        lines.append(Content.assemble(kind, "  ", tags) if entry.tags else kind)
         return Content("\n").join(lines)
 
     def body_content(self, entry: Entry) -> Content:
@@ -618,7 +787,7 @@ class NotchReader(App[None]):
         if entry_id not in {entry.entry_id for entry in self.shown_entries}:
             target = self.book.by_id[entry_id]
             if self.project and target.project.casefold() != self.project.casefold():
-                self.project = target.project
+                self.project = self.book.spelling(target.project)
             self.query_text = ""
             search = self.query_one("#search", Input)
             search.value = ""
@@ -674,8 +843,8 @@ class NotchReader(App[None]):
     def action_new_entry(self) -> None:
         search = self.query_one("#search", Input)
         search.remove_class("open")
-        projects = [name for name, _, _ in self.book.projects()]
-        project = self.project or (projects[0] if projects else "")
+        projects = self.book.projects()
+        project = self.project or (projects[0][0] if projects else "")
         self.discard_armed = False
         self.query_one("#right", ContentSwitcher).current = "composer"
         self.query_one(Index).can_focus = False
@@ -695,14 +864,14 @@ class NotchReader(App[None]):
             composer.complain("notch's notebook is not the one shown here; not saved")
             return
         try:
-            entry_id = add_entry(**composer.values())
+            entry_id = add_entry(**composer.values(), author=self.author)
         except NotchError as exc:
             composer.complain(str(exc))
             return
         self.book = Notebook.load(self.book.root)
         new = self.book.by_id[entry_id]
         if self.project and new.project.casefold() != self.project.casefold():
-            self.project = new.project
+            self.project = self.book.spelling(new.project)
         self.query_text = ""
         self.close_composer()
         self.rebuild(select=entry_id)
@@ -734,18 +903,13 @@ class NotchReader(App[None]):
 
         self.push_screen(ProjectPicker(self.book.projects(), self.project), chosen)
 
-    def action_next_theme(self) -> None:
-        names = [theme.name for theme in THEMES]
-        self.theme = names[(names.index(self.theme) + 1) % len(names)] if self.theme in names else names[0]
-        self.notify(f"theme: {self.theme}", timeout=1.5)
-
     # ---- header and footer ---------------------------------------------------
 
     def refresh_header(self) -> None:
         where = escape(self.project or "All Projects")
-        self.query_one("#where", Static).update(Content.from_markup(f"[@click=app.pick_project()][b]{where}[/b][/]"))
+        self.query_one("#where", ButtonBar).show([(Content.from_markup(f" [b]{where}[/b] "), "app.pick_project")])
         shown = len(self.shown_entries)
-        self.query_one("#count", Static).update(f"{shown} entr{'y' if shown == 1 else 'ies'}")
+        self.query_one("#count", Static).update(f"{shown} {'Entry' if shown == 1 else 'Entries'}")
 
     def on_descendant_focus(self, event: DescendantFocus) -> None:
         self.refresh_footer()
@@ -756,21 +920,27 @@ class NotchReader(App[None]):
             completing = isinstance(focused, ProjectInput) and focused.suggesting
             keys = [("ctrl+s", "save", "app.save_entry"), ("tab", "complete" if completing else "next field", None),
                     ("esc", "cancel", "app.escape")]
+            if isinstance(focused, ProjectInput):
+                keys.insert(0, ("↑↓", "choose project", None))
+            elif isinstance(focused, TypePicker):
+                keys.insert(0, ("←→", "choose type", None))
         elif isinstance(focused, Input):
             keys = [("", "type to filter", None), ("enter", "done", None), ("esc", "clear", "app.escape")]
         elif isinstance(focused, (Reader, Links)):
-            keys = [("↑↓", "scroll", None)]
+            keys = []
             if self.history:
                 keys.append(("bksp", "back", "app.back"))
             keys += [("n", "new entry", "app.new_entry"), ("q", "quit", "app.quit")]
         else:
-            keys = [("↑↓", "browse", None), ("/", "search", "app.search"), ("p", "project", "app.pick_project"),
-                    ("n", "new entry", "app.new_entry"), ("t", "theme", "app.next_theme"), ("q", "quit", "app.quit")]
-        parts = []
+            keys = [("/", "search", "app.search"), ("p", "project", "app.pick_project"),
+                    ("n", "new entry", "app.new_entry"), ("q", "quit", "app.quit")]
+        items = []
         for key, label, action in keys:
-            text = f"[b $foreground]{escape(key)}[/] {escape(label)}" if key else escape(label)
-            parts.append(f"[@click={action}()] {text} [/]" if action else f" {text} ")
-        self.query_one("#footer", Static).update(Content.from_markup("  ".join(parts)))
+            if action:  # a button: the key in the accent, the label in full text
+                items.append((Content.from_markup(f" [b $primary]{escape(key)}[/] [$foreground]{escape(label)}[/] "), action))
+            else:  # a hint: muted, and does nothing when clicked
+                items.append((Content(f" {key} {label} " if key else f" {label} "), None))
+        self.query_one("#footer", ButtonBar).show(items)
 
 
 def set_terminal_title(title: str) -> None:
@@ -780,7 +950,7 @@ def set_terminal_title(title: str) -> None:
         sys.__stdout__.flush()
 
 
-def main() -> int:
+def main(author: str | None = None) -> int:
     try:
         root = notebook_dir()
     except NotchError as exc:
@@ -790,7 +960,7 @@ def main() -> int:
         sys.stdout.write("\x1b[22;0t")  # save the terminal's title, restored on exit
         set_terminal_title("Notch")
     try:
-        NotchReader(root).run()
+        NotchReader(root, author).run()
     finally:
         if sys.stdout.isatty():
             sys.stdout.write("\x1b[23;0t")

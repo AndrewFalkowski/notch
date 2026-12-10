@@ -134,13 +134,26 @@ result or decision. "search --brief" shows only this line.
 
 ENTRY TYPES
 -----------
-  note      general observation or thought
-  result    quantitative output, table, numbers
-  todo      something to investigate or return to
-  question  unresolved, open, needs an answer
+The type says what kind of entry this is, one of a small fixed set. Tags say
+what it is about, and are free.
+
+  note      anything else worth keeping
+  finding   something learned or measured, with numbers or without
+  decision  something chosen, and why
+  todo      something still open: work to do or a question to answer
   status    where things stand on a thread or project
-  finding   qualitative conclusion or insight
   digest    weekly project summary (see WEEKLY DIGESTS)
+
+Two older types merged into these, because in use they could not be told
+apart from their neighbours: result is now finding, and question is now todo.
+Entries written with the old names stay as they are and are found under the
+new ones ("search --type finding" matches both). "notch add --type result"
+still works and saves a finding.
+
+A new type name is the one format change an older install cannot read: its
+parser skips entries whose type it does not know. decision is such a name, so
+a shared notebook should raise min_version in notch.toml to the release that
+adds it; older installs are then told to update.
 
 
 ENTRY IDs
@@ -265,7 +278,7 @@ From a local checkout (development):
 Commands:
 
   notch
-         Full-screen Textual entry form (same as "notch tui"). Offers to
+         Full-screen Textual reader with an entry form (same as "notch tui"). Offers to
          update the install first if the local source is newer. Without a
          terminal (an agent's shell) it prints help instead.
 
@@ -385,8 +398,11 @@ when a release changes the notebook format.
 
 TUI
 ---
-Textual form: project list (recent projects, or a new one), type,
-tags, entry editor, save. Writes entries identically to "notch add".
+Textual reader (src/notch/reader.py): entries newest first on the left, the
+selected entry on the right, with search, a project filter, and links to the
+entries it cites and that cite it. "n" opens an entry form: project (a list of
+the notebook's projects as you type), type, tags, text. It writes entries
+identically to "notch add". One dark theme, walnut.
 
 
 WEEKLY DIGESTS

@@ -32,15 +32,18 @@ except ImportError:  # POSIX
     msvcrt = None
 
 
-ENTRY_TYPES = {"note", "result", "todo", "question", "status", "finding", "digest"}
+# The type says what kind of entry this is, one of a small fixed set; tags say what it is about.
 ENTRY_TYPE_DESCRIPTIONS = {
-    "note": "general observation",
-    "finding": "qualitative conclusion",
-    "result": "numbers, tables, outputs",
-    "todo": "follow-up work",
-    "question": "open issue",
+    "note": "anything else worth keeping",
+    "finding": "something learned or measured",
+    "decision": "something chosen, and why",
+    "todo": "something still open",
     "status": "where things stand",
 }
+ENTRY_TYPES = {*ENTRY_TYPE_DESCRIPTIONS, "digest"}
+# Types that have merged into another. Old entries keep them on disk and are found under the new type.
+LEGACY_TYPES = {"result": "finding", "question": "todo"}
+TYPE_HELP = f"{', '.join(ENTRY_TYPE_DESCRIPTIONS)} or digest"
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 DATE_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.txt$")
 META_RE = re.compile(
@@ -81,10 +84,10 @@ characters, not counting cited IDs. Group closely related items in one bullet.
   Digest PROJECT WEEK: <the week's bottom line, one sentence>
   State:       Where the project stands now. Start from the previous digest's
                State and update it.
-  Open:        Todos and questions still open. Start from the previous digest's
-               Open, add new ones, and drop any the entries close, answer, or
-               make obsolete (say in a few words what replaced it).
-  This week:   Findings, results, and decisions that matter, most important first.
+  Open:        Todos still open, questions included. Start from the previous
+               digest's Open, add new ones, and drop any the entries close,
+               answer, or make obsolete (say in a few words what replaced it).
+  This week:   Findings and decisions that matter, most important first.
   Corrections: "<new ID> corrects <old ID>: ..." where an entry corrects or
                supersedes an earlier one; "<ID> conflicts with <ID>: ..." where
                entries disagree and none settles it. Omit if none.
@@ -173,17 +176,6 @@ class UpdateCheck:
     source_updated_at: float
 
 
-@dataclass
-class TuiState:
-    project_options: list[str]
-    project_index: int
-    new_project: str
-    type_options: list[str]
-    type_index: int
-    tags: str
-    entry: str
-
-
 class NotchError(Exception):
     pass
 
@@ -244,7 +236,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     add = subparsers.add_parser("add", help="add a notebook entry")
     add.add_argument("--project", "-p", help="defaults to the project logged from the current repo")
-    add.add_argument("--type", "-t", default="note", choices=sorted(ENTRY_TYPES))
+    add.add_argument(
+        "--type", "-t", default="note", type=entry_type_arg, metavar="TYPE", help=f"{TYPE_HELP} (default: note)"
+    )
     add.add_argument("--tags", default="")
     add.add_argument("--entry", "-e", dest="entry", help="entry text, or - to read it from stdin")
     add.add_argument("--message", "-m", dest="entry", help=argparse.SUPPRESS)
@@ -267,7 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli = subparsers.add_parser("cli", help="open the prompt-based entry flow")
     cli.set_defaults(func=cmd_interactive)
 
-    tui = subparsers.add_parser("tui", help="open a simple full-screen entry form")
+    tui = subparsers.add_parser("tui", help="open the full-screen reader, which also writes entries")
     tui.set_defaults(func=cmd_tui)
 
     today = subparsers.add_parser("today", help="print today's notebook file")
@@ -280,7 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     search = subparsers.add_parser("search", help="search entries")
     search.add_argument("query", nargs="*", help="words that must all appear (case-insensitive)")
     search.add_argument("--project", "-p", help="project name (case-insensitive)")
-    search.add_argument("--type", "-t", choices=sorted(ENTRY_TYPES))
+    search.add_argument("--type", "-t", type=entry_type_arg, metavar="TYPE", help=TYPE_HELP)
     search.add_argument("--tag")
     search.add_argument("--since", help="7d or 2026-11-16")
     search.add_argument("--limit", "-n", type=positive_int, help="only the N most recent matches")
@@ -373,6 +367,8 @@ def cmd_add(args: argparse.Namespace) -> int:
         error = sync_notebook(root)  # another machine may have written this digest already
         if error:
             raise NotchError(f"digest not written: sync failed ({error}); retry when the notebook can sync")
+    if args.type in LEGACY_TYPES:
+        print(f"notch: type '{args.type}' is now '{LEGACY_TYPES[args.type]}'; saved as that", file=sys.stderr)
     entry_id = add_entry(
         project=project,
         entry_type=args.type,
@@ -413,14 +409,9 @@ def repo_default_project(root: Path) -> str:
 def cmd_tui(args: argparse.Namespace) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise NotchError("tui requires an interactive terminal")
-    from .tui_textual import run_textual_tui
+    from .reader import main as run_reader
 
-    entry_id = run_textual_tui(root=notebook_dir(), author=args.author)
-    if entry_id:
-        print(f"saved {entry_id}")
-        return 0
-    print("not saved")
-    return 1
+    return run_reader(author=args.author)
 
 
 def cmd_today(args: argparse.Namespace) -> int:
@@ -471,7 +462,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             continue
         if project and entry.project.casefold() != project:
             continue
-        if args.type and entry.entry_type != args.type:
+        if args.type and current_type(entry.entry_type) != current_type(args.type):
             continue
         if args.tag and tag_key(args.tag) not in {tag_key(tag) for tag in entry.tags}:
             continue
@@ -752,19 +743,6 @@ def interactive_project_choices(root: Path) -> tuple[list[tuple[str, dt.date]], 
     return [*projects[:project_limit - 1], projects[default_index]], project_limit
 
 
-def initial_tui_state(root: Path) -> TuiState:
-    projects, default_number = interactive_project_choices(root)
-    return TuiState(
-        project_options=["New project", *[project for project, _ in projects]],
-        project_index=default_number,
-        new_project="",
-        type_options=["note", "finding", "result", "todo", "question", "status"],
-        type_index=0,
-        tags="",
-        entry="",
-    )
-
-
 def select_project(root: Path) -> str:
     projects, default_number = interactive_project_choices(root)
     options = ["New project", *[project for project, _ in projects]]
@@ -789,7 +767,7 @@ def select_project(root: Path) -> str:
 
 
 def select_entry_type() -> str:
-    ordered_types = ["note", "finding", "result", "todo", "question", "status"]
+    ordered_types = list(ENTRY_TYPE_DESCRIPTIONS)
     labels = [f"{entry_type:<8} {ENTRY_TYPE_DESCRIPTIONS[entry_type]}" for entry_type in ordered_types]
     return select_from_menu("Type", ordered_types, default="note", labels=labels)
 
@@ -937,6 +915,7 @@ def add_entry(
     covers: str | None = None,
     replace: bool = False,
 ) -> str:
+    entry_type = current_type(entry_type)
     parsed_tags = validate_entry_metadata(
         project=project,
         entry_type=entry_type,
@@ -1064,9 +1043,21 @@ def validate_entry_metadata(
 ) -> tuple[str, ...]:
     validate_name("project", project)
     validate_name("author", author or default_author())
-    if entry_type not in ENTRY_TYPES:
+    if current_type(entry_type) not in ENTRY_TYPES:
         raise NotchError(f"invalid type: {entry_type}")
     return parse_tags(tags)
+
+
+def current_type(entry_type: str) -> str:
+    """The type an entry counts as today: a legacy type reads as the one it merged into."""
+    return LEGACY_TYPES.get(entry_type, entry_type)
+
+
+def entry_type_arg(value: str) -> str:
+    """argparse type for --type: any current type, or a legacy one (not advertised)."""
+    if current_type(value) not in ENTRY_TYPES:
+        raise argparse.ArgumentTypeError(f"invalid type '{value}': choose {TYPE_HELP}")
+    return value
 
 
 def git_context(root: Path, cwd: Path | None = None) -> str | None:
@@ -1458,7 +1449,7 @@ def parse_entries(text: str, *, date: dt.date, path: Path) -> list[Entry]:
         if not meta:
             continue
         entry_type = meta.group("type")
-        if entry_type not in ENTRY_TYPES:
+        if current_type(entry_type) not in ENTRY_TYPES:
             continue
         try:
             tags = parse_tags(meta.group("tags"))

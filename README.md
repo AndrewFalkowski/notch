@@ -129,7 +129,7 @@ instructions.
 ## Commands
 
 ```sh
-notch                                   # full-screen entry form (humans)
+notch                                   # full-screen reader and entry form (humans)
 notch catchup [PROJECT]                 # digest + recent headlines; inside a repo the project is optional
 notch add --type finding --tags exp3 --entry "Bimodality confirmed."
 notch search --project skewGP --since 7d --brief
@@ -156,21 +156,26 @@ notch migrate                           # one-time move from the old shared-file
   `--limit N` keeps the N most recent matches. Full search output is capped at
   20 entries unless you pass `--limit`.
 
-### Entry form
+### Reader
 
-Run `notch` without a subcommand for a compact full-screen entry form.
-Inside a Git checkout, the form preselects the project with the most entries
-logged from that repository. If there is no repository match, it defaults to
-the most recent project.
+Run `notch` without a subcommand to browse the notebook full-screen. Entries
+are listed newest first, by day, on the left, and the selected entry is shown
+on the right. Inside a Git checkout, the reader opens on the project logged
+from that repository; otherwise it shows all projects. The footer lists the
+keys that apply, and its buttons can be clicked.
 
 | To | Press |
 | --- | --- |
-| Move and select | Arrow keys |
-| Choose a recent project or entry type | Number keys |
-| Advance, or leave the entry editor | Enter |
-| Add a line in the entry editor | Ctrl-J |
-| Leave the editor, or cancel from the menu | Esc |
-| Save | Ctrl-S, Ctrl-X, or `s` on the save row |
+| Move through entries | Up and down arrows |
+| Read an entry, or go back to the list | Right/Enter, Left |
+| Follow a cited entry, or go back | Down to the links, then Enter; Backspace |
+| Search | `/`, then type; Esc clears |
+| Choose a project | `p`, or click the project name |
+| Write an entry | `n`; Tab moves between fields, Ctrl-S saves, Esc cancels |
+| Quit | `q` |
+
+In the new entry form, the project field lists the notebook's projects as you
+type; Up and Down pick one. Left and Right choose the type.
 
 `notch cli` is a prompt-based alternative with the same project default.
 

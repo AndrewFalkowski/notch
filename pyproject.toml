@@ -5,7 +5,7 @@ description = "A plain-text lab notebook CLI for humans and agents."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "textual>=0.86",
+    "textual>=8.2",
 ]
 
 [project.scripts]

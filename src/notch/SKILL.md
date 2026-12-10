@@ -162,14 +162,18 @@ Headline sentence.
 - Tags: one or two, reused from the tags `catchup` lists. Don't repeat the
   project, type, or author as a tag. Notch rewrites each tag to its most-used
   existing spelling, ignoring case and `-`/`_`.
-- Entry types:
-  - `finding`: qualitative conclusion or insight
-  - `result`: quantitative output, tables, or measurements
+- Entry types. The type says what kind of entry it is; tags say what it is
+  about. Pick the first that fits:
+  - `finding`: something learned or measured, with numbers or without
+  - `decision`: something chosen, with the reason and who settled it
   - `status`: where a thread stands (outcomes, not activity)
-  - `todo`: something to investigate or return to
-  - `question`: unresolved issue that needs an answer
+  - `todo`: something still open, whether work to do or a question to answer
   - `note`: context that fits nothing above
   - `digest`: weekly project summary; written only via `notch digest-prep`
+
+  Older entries may say `result` or `question`. These merged into `finding`
+  and `todo`: `search --type finding` finds both spellings, and `notch add`
+  saves the old names as the new ones.
 - Always pass the text with `--entry TEXT` or `--entry -`. With neither, Notch
   opens `$EDITOR` at a terminal and reads stdin otherwise. `--message` is a
   legacy alias.
