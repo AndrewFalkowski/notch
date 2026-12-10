@@ -9,7 +9,7 @@ from unittest import mock
 from textual.color import Color
 from textual.widgets import Static
 
-from notch.reader import THEMES, ButtonBar, Links, NotchReader, ProjectField, ProjectInput, ProjectMenu, Reader, TypePicker
+from notch.reader import THEMES, ButtonBar, short_author, Links, NotchReader, ProjectField, ProjectInput, ProjectMenu, Reader, TypePicker
 
 DEMO = Path(__file__).resolve().parents[1] / "demo" / "make_toy_notebook.py"
 
@@ -211,6 +211,17 @@ def contrast(one: str, other: str) -> float:
         return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
     lighter, darker = sorted((luminance(one), luminance(other)), reverse=True)
     return (lighter + 0.05) / (darker + 0.05)
+
+
+class AuthorTests(unittest.TestCase):
+    def test_the_list_names_an_agent_by_its_family_and_openai_models_as_openai(self):
+        def entry(author):
+            return mock.Mock(author=author, model="")
+        cases = {"claude-opus-5-5": "claude", "gemini-3-pro": "gemini", "gpt-5-codex": "openai",
+                 "codex-mini": "openai", "chatgpt-5": "openai", "andrew": "andrew"}
+        for author, shown in cases.items():
+            with self.subTest(author=author):
+                self.assertEqual(short_author(entry(author)), shown)
 
 
 class ThemeTests(unittest.TestCase):

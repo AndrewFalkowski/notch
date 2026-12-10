@@ -127,7 +127,7 @@ def project_row(name: str, count: int, latest: dt.date | None) -> Content:
     return Content.assemble(Content(f"{name:<20}"), Content.styled(f"{count:>4} entries   {when}", "$text-muted"))
 
 
-AGENT_PREFIXES = ("claude", "gpt", "gemini", "codex", "llama", "mistral", "qwen", "deepseek")
+AGENT_PREFIXES = ("claude", "gpt", "chatgpt", "openai", "gemini", "codex", "llama", "mistral", "qwen", "deepseek")
 
 
 def is_agent(entry: Entry) -> bool:
@@ -135,9 +135,16 @@ def is_agent(entry: Entry) -> bool:
     return bool(entry.model) or author in AGENT_AUTHORS or author.startswith(AGENT_PREFIXES)
 
 
+# OpenAI's models go by several family names; the list shows them all as openai, as claude and gemini show theirs.
+OPENAI_FAMILIES = {"gpt", "codex", "chatgpt", "openai"}
+
+
 def short_author(entry: Entry) -> str:
-    """An agent by its family name (claude-sonnet-5-5 -> claude); a person by their name."""
-    return entry.author.split("-")[0] if is_agent(entry) else entry.author
+    """An agent by its family name (claude-sonnet-5-5 -> claude, gpt-5-codex -> openai); a person by their name."""
+    if not is_agent(entry):
+        return entry.author
+    family = entry.author.split("-")[0]
+    return "openai" if family.casefold() in OPENAI_FAMILIES else family
 
 
 def line_to(content: Content, width: int) -> Content:
