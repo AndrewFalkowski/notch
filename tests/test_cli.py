@@ -1278,6 +1278,36 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertIn("Notch 0.5.3 is available. Ask the user before running `notch update`.", notices)
         self.assertEqual(command, ["uv", "tool", "install", "--force", "git+https://example.invalid/notch"])
 
+    def test_a_requested_update_check_asks_the_remote_every_time(self):
+        info = {"url": "https://example.invalid/notch", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
+        same = subprocess.CompletedProcess([], 0, f"{'a' * 40}\tHEAD\n", "")
+        newer = subprocess.CompletedProcess([], 0, f"{'b' * 40}\tHEAD\n{'b' * 40}\trefs/tags/v9.9.9\n", "")
+        with patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": ""}), patch.object(cli, "install_info", return_value=info), \
+                patch.object(cli, "local_update_check", return_value=None):
+            with patch.object(cli, "run_git", return_value=same):
+                self.assertEqual(cli.available_update(), None)  # cached for six hours from here
+            with patch.object(cli, "run_git", return_value=newer) as git:
+                self.assertIsNone(cli.available_update())  # an unasked check keeps the cached answer
+                git.assert_not_called()
+                code, out, _ = self.run_cli("update", "--check")
+                _, old_name, _ = self.run_cli("update-check")
+        self.assertEqual(code, 0)
+        self.assertEqual(git.call_count, 2)
+        self.assertIn("Notch 9.9.9 is available.", out)
+        self.assertIn("Notch 9.9.9 is available.", old_name)
+
+    def test_a_reinstall_does_not_reuse_the_previous_installs_answer(self):
+        old = {"url": "https://example.invalid/notch", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
+        new = {"url": "https://example.invalid/notch", "vcs_info": {"vcs": "git", "commit_id": "c" * 40}}
+        b_head = subprocess.CompletedProcess([], 0, f"{'b' * 40}\tHEAD\n", "")
+        c_head = subprocess.CompletedProcess([], 0, f"{'c' * 40}\tHEAD\n", "")
+        with patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": ""}), patch.object(cli, "local_update_check", return_value=None):
+            with patch.object(cli, "install_info", return_value=old), patch.object(cli, "run_git", return_value=b_head):
+                self.assertIsNotNone(cli.available_update())  # b is newer than a, and cached
+            with patch.object(cli, "install_info", return_value=new), patch.object(cli, "run_git", return_value=c_head) as git:
+                self.assertIsNone(cli.available_update())  # c installed since: b is not offered
+        git.assert_called_once()
+
     def test_migrate_commits_tracked_and_untracked_old_files(self):
         root = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q", str(root)], check=True)

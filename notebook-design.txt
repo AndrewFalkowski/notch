@@ -348,7 +348,8 @@ Commands:
   notch update [--check]
          Reinstall notch from where it was installed (git remote, local
          source, or package index), then refresh the agents' skill files.
-         --check only prints notices ("update-check" is the old name).
+         --check only prints notices, asking the remote now rather than
+         using the cached answer ("update-check" is the old name).
 
   notch guide
          Print the agent conventions (the packaged skill, without frontmatter).
@@ -387,7 +388,8 @@ UPDATES
 A newer notch is found two ways: for a git install, the remote's commit
 differs from the installed one (one git ls-remote, which also lists the v*
 tags so the notice can name the version; at most every six hours, cached in
-~/.cache/notch/; NOTCH_NO_UPDATE_CHECK=1 turns it off), or a local source
+~/.cache/notch/ for the installed commit, so a reinstall asks again;
+NOTCH_NO_UPDATE_CHECK=1 turns it off), or a local source
 checkout is newer than the install.
 
 Plain "notch" checks before the reader opens (3 s at most) and asks

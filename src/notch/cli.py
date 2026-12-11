@@ -714,7 +714,7 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 def cmd_update(args: argparse.Namespace) -> int:
     if args.check:
-        notices = update_notices(notebook_dir())
+        notices = update_notices(notebook_dir(), fresh=True)  # asked for: never the cached answer
         print_notices(notices)
         if not notices:
             print("notch is up to date.")
@@ -1831,7 +1831,9 @@ def remote_latest(fresh: bool = False, timeout: float = 10) -> tuple[str, str] |
         cached = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         cached = {}
-    if not fresh and cached.get("url") == url and time.time() - cached.get("checked", 0) < UPDATE_INTERVAL:
+    # The answer holds only for the install that asked: after any reinstall, ask again.
+    same_install = cached.get("url") == url and cached.get("installed") == vcs["commit_id"]
+    if not fresh and same_install and time.time() - cached.get("checked", 0) < UPDATE_INTERVAL:
         return cached.get("latest", ""), cached.get("version", "")
     ref = vcs.get("requested_revision") or "HEAD"
     result = run_git(Path.home(), "ls-remote", url, ref, "refs/tags/v*", timeout=timeout)
@@ -1845,7 +1847,7 @@ def remote_latest(fresh: bool = False, timeout: float = 10) -> tuple[str, str] |
     version = tags.get(latest, "")
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"url": url, "checked": time.time(), "latest": latest, "version": version}), encoding="utf-8")
+        cache.write_text(json.dumps({"url": url, "installed": vcs["commit_id"], "checked": time.time(), "latest": latest, "version": version}), encoding="utf-8")
     except OSError:
         pass
     return latest, version
@@ -1946,10 +1948,13 @@ def user_update_notice() -> str | None:
     return None
 
 
-def update_notices(root: Path) -> list[str]:
-    """Everything the reader should tell the user about this install, most urgent first."""
+def update_notices(root: Path, fresh: bool = False) -> list[str]:
+    """Everything the reader should tell the user about this install, most urgent first.
+
+    fresh asks the remote now; otherwise its answer is reused for UPDATE_INTERVAL.
+    """
     notices = [min_version_notice(root)]
-    update = available_update()
+    update = available_update(fresh=fresh)
     if update:
         notices.append(f"{update.message} Ask the user before running `notch update`.")
     if not config_path().exists():
