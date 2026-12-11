@@ -26,9 +26,22 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "toy"
         load_toy().build(self.root, dt.datetime.now(dt.timezone.utc).date())
+        no_update_check = mock.patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": "1"})
+        no_update_check.start()
+        self.addCleanup(no_update_check.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    async def test_reader_shows_a_newer_notch_as_a_notification(self):
+        notice = "A newer notch is available (aaaaaaa -> bbbbbbb). Update with: uv tool install --force git+x"
+        with mock.patch("notch.reader.remote_update_notice", return_value=notice) as check:
+            app = NotchReader(self.root, "andrew")
+            async with app.run_test(size=(120, 34)) as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                self.assertEqual([n.message for n in app._notifications], [notice])
+        check.assert_called_once_with(for_agent=False)
 
     async def test_browse_follow_link_and_back(self):
         app = NotchReader(self.root)

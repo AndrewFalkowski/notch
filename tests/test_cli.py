@@ -1249,7 +1249,7 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("# Notch"))
 
-    def test_remote_update_notice_compares_commits_once_a_day(self):
+    def test_remote_update_notice_compares_commits_once_per_interval(self):
         info = {"url": "https://example.invalid/notch", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
         latest = subprocess.CompletedProcess([], 0, f"{'b' * 40}\tHEAD\n", "")
         with patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": ""}), patch.object(cli, "install_info", return_value=info):

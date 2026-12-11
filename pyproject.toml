@@ -1,6 +1,6 @@
 [project]
 name = "notch"
-version = "0.5.0"
+version = "0.5.1"
 description = "A plain-text lab notebook CLI for humans and agents."
 readme = "README.md"
 requires-python = ">=3.11"

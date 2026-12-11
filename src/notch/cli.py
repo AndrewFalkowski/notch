@@ -67,7 +67,7 @@ ENTRIES_DIR = "entries"  # entries/<machine-id>/YYYY-MM-DD.txt; each machine wri
 SETTINGS_FILE = "notch.toml"  # shared notebook settings, committed with the notebook
 DIGEST_GRACE_DAYS = 2  # a week can be digested from the Wednesday after it (UTC)
 SYNC_INTERVAL = 3600  # catchup pulls when the last sync is older than this (seconds)
-UPDATE_INTERVAL = 86400  # check GitHub for a newer notch at most once a day
+UPDATE_INTERVAL = 6 * 3600  # check GitHub for a newer notch at most every six hours
 SUPPORTED_AGENTS = ("claude", "codex", "antigravity")
 # Product names, too vague as an author: an agent names its model, e.g. claude-opus-5-5.
 AGENT_AUTHORS = {*SUPPORTED_AGENTS, "anthropic", "openai", "gpt", "chatgpt", "google", "gemini", "cursor", "copilot", "agent"}
@@ -1828,8 +1828,11 @@ def cache_dir() -> Path:
     return Path(base) / "notch"
 
 
-def remote_update_notice() -> str | None:
-    """Compare the installed git commit with the remote's, at most once per UPDATE_INTERVAL."""
+def remote_update_notice(for_agent: bool = True) -> str | None:
+    """Compare the installed git commit with the remote's, at most once per UPDATE_INTERVAL.
+
+    for_agent words the notice for an agent, which must ask first; otherwise it speaks to the user.
+    """
     if os.environ.get("NOTCH_NO_UPDATE_CHECK"):
         return None
     vcs = install_info().get("vcs_info", {})
@@ -1856,7 +1859,7 @@ def remote_update_notice() -> str | None:
     if latest and latest != installed:
         return (
             f"A newer notch is available ({installed[:7]} -> {latest[:7]}). "
-            f"Ask the user before updating: {upgrade_command()}"
+            f"{'Ask the user before updating' if for_agent else 'Update with'}: {upgrade_command()}"
         )
     return None
 

@@ -386,8 +386,9 @@ Notices appear at the top of "catchup" and in "info":
   - the notebook's notch.toml min_version is newer than the install ("add"
     also refuses to write)
   - for a git install, the remote's commit differs from the installed one
-    (git ls-remote, at most once a day, cached in ~/.cache/notch/;
-    NOTCH_NO_UPDATE_CHECK=1 turns it off)
+    (git ls-remote, at most every six hours, cached in ~/.cache/notch/;
+    NOTCH_NO_UPDATE_CHECK=1 turns it off). Plain "notch" also runs this
+    check, in the background, and shows it as a notification in the TUI
   - a local source checkout is newer than the install
   - this machine is not set up, or an agent that is set up has an out-of-date
     skill or instruction block (one notice: "notch setup --agents-only")
