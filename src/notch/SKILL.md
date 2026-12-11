@@ -36,7 +36,7 @@ notch catchup PROJECT    # anywhere: a named project
 ```
 
 - **Notices come first.** A failed sync, a newer notch, or a stale skill
-  appears under `== Notices ==`. Tell the user. Run an update command only
+  appears under `== Notices ==`. Tell the user. Run `notch update` only
   with their OK. Don't interrupt the task for this.
 - **No project for the repo?** Catchup says so. Ask the user once, at a
   natural pause rather than before their task, whether to keep a notch log

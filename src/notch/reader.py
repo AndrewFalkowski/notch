@@ -32,7 +32,7 @@ from textual.widgets.option_list import Option
 from .cli import (
     AGENT_AUTHORS, ENTRY_TYPE_DESCRIPTIONS, ID_RE, Entry, NotchError, add_entry, current_repo, current_type,
     daily_files, iter_entries, last_sync, local_today, most_used_spellings, notebook_dir, notebook_remote,
-    remote_update_notice, repo_projects, sync_notebook,
+    repo_projects, sync_notebook, user_update_notice,
 )
 
 READ_WIDTH = 80  # longest line in the entry pane, for comfortable reading
@@ -696,7 +696,7 @@ class NotchReader(App[None]):
 
     def check_for_update(self) -> None:
         """Ask the remote for a newer notch off the UI thread, so a slow network never delays the reader."""
-        notice = remote_update_notice(for_agent=False)
+        notice = user_update_notice()
         if notice:
             self.call_from_thread(self.notify, notice, title="Update available", timeout=20)
 

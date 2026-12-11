@@ -202,8 +202,8 @@ def main(argv: list[str] | None = None) -> int:
             if not interactive_terminal():
                 parser.print_help()
                 return 0
-            if maybe_prompt_for_update():
-                return 0
+            if offer_update():
+                return reopen_notch()
             return cmd_tui(args)
         return args.func(args)
     except (KeyboardInterrupt, EOFError):
@@ -284,8 +284,11 @@ def build_parser() -> argparse.ArgumentParser:
     info = subparsers.add_parser("info", help="show notebook location and install notes")
     info.set_defaults(func=cmd_info)
 
-    update_check = subparsers.add_parser("update-check", help="check for a newer notch and other install notices")
-    update_check.set_defaults(func=cmd_update_check)
+    update = subparsers.add_parser("update", help="install the newest notch and refresh agent setups")
+    update.add_argument("--check", action="store_true", help="only report whether an update or other notice is pending")
+    update.set_defaults(func=cmd_update)
+    update_check = subparsers.add_parser("update-check")  # the old name, still used by earlier skills
+    update_check.set_defaults(func=cmd_update, check=True)
 
     sync = subparsers.add_parser("sync", help="commit this machine's entries, pull, and push")
     sync.add_argument("--quiet", "-q", action="store_true")
@@ -700,7 +703,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"Last sync:    {sync_text}")
     agents = ", ".join(f"{configuration.name} ({status})" for configuration, status in agent_statuses())
     print(f"Agents:       {agents or 'none detected'}")
-    print(f"Update with:  {upgrade_command()}")
+    print("Update with:  notch update")
     print()
     print("Entries are plain text: entries/<machine>/YYYY-MM-DD.txt in the notebook dir.")
     print(f"Times are stored in UTC and shown in this machine's time zone ({local_now():%Z}).")
@@ -709,19 +712,18 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_update_check(args: argparse.Namespace) -> int:
-    notices = update_notices(notebook_dir())
-    update = local_update_check()
-    if not update or not interactive_terminal():
+def cmd_update(args: argparse.Namespace) -> int:
+    if args.check:
+        notices = update_notices(notebook_dir())
         print_notices(notices)
         if not notices:
             print("notch is up to date.")
         return 0
-    print(f"Local source is newer: {update.source_dir}")
-    if prompt_yes_no("Update global notch now? [y/N]", default=False):
-        return run_local_update(update.source_dir)
-    print("not updated")
-    return 1
+    update = available_update(fresh=True)
+    if update is None:
+        print(f"notch {notch_version()} is up to date.")
+        return 0
+    return run_update(update)
 
 
 def interactive_project_choices(root: Path) -> tuple[list[tuple[str, dt.date]], int]:
@@ -1249,17 +1251,6 @@ def machine_id_status(root: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
-def maybe_prompt_for_update() -> bool:
-    update = local_update_check()
-    if not update or not interactive_terminal():
-        return False
-    print(f"Local Notch source has changed since this install: {update.source_dir}")
-    if prompt_yes_no("Update global notch now? [y/N]", default=False):
-        run_local_update(update.source_dir)
-        return True
-    return False
-
-
 def prompt_yes_no(label: str, *, default: bool) -> bool:
     while True:
         raw = prompt_key(label, valid_keys=["", "y", "Y", "n", "N"]).lower()
@@ -1270,24 +1261,6 @@ def prompt_yes_no(label: str, *, default: bool) -> bool:
         if raw == "n":
             return False
         print("notch: answer y or n", file=sys.stderr)
-
-
-def run_local_update(source_dir: Path) -> int:
-    try:
-        subprocess.run(
-            ["uv", "tool", "install", "--force", "--reinstall-package", "notch", str(source_dir)],
-            check=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        raise NotchError(f"update failed with status {exc.returncode}") from exc
-    print("updated. Restart notch to use the refreshed install.")
-    return 0
-
-
-def update_status_text(update: UpdateCheck | None) -> str:
-    if update:
-        return "local source is newer"
-    return "no local update found"
 
 
 def local_update_check() -> UpdateCheck | None:
@@ -1318,8 +1291,8 @@ def installed_source_dir(dist: importlib.metadata.Distribution) -> Path | None:
     if not text:
         return None
     data = json.loads(text)
-    if data.get("dir_info", {}).get("editable"):
-        return None
+    if data.get("dir_info", {}).get("editable") or data.get("vcs_info"):
+        return None  # editable installs need no update; git installs update from their remote
     parsed = urlparse(data.get("url", ""))
     if parsed.scheme != "file":
         return None
@@ -1768,7 +1741,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Versions: notch never updates itself; it tells the reader what to run.
+# Versions: plain `notch` offers a newer notch and installs it on a yes; agents ask the user first.
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
@@ -1791,7 +1764,7 @@ def min_version_notice(root: Path) -> str | None:
     if needed and installed != "unknown" and version_tuple(installed) < version_tuple(needed):
         return (
             f"This notebook needs notch {needed} or newer; {installed} is installed. "
-            f"Ask the user before updating: {upgrade_command()}"
+            "Ask the user before running `notch update`."
         )
     return None
 
@@ -1812,15 +1785,32 @@ def install_info() -> dict:
         return {}
 
 
-def upgrade_command() -> str:
+@dataclass(frozen=True)
+class Update:
+    what: str  # "notch 0.5.3", "a newer notch (abc1234)" or "newer local notch source"
+    key: str  # what declining it remembers, so the same update is offered once
+    source: Path | None = None  # a local source checkout to install from
+
+    @property
+    def message(self) -> str:
+        return f"{self.what[0].upper()}{self.what[1:]} is available."
+
+
+def install_command(source: Path | None) -> list[str] | None:
+    """The uv command that reinstalls notch from where it came from; None for an editable install."""
+    if source:
+        return ["uv", "tool", "install", "--force", "--reinstall-package", "notch", str(source)]
     info = install_info()
     url = info.get("url", "")
-    if info.get("vcs_info", {}).get("vcs") == "git":
-        return f"uv tool install --force git+{url} && notch setup"
-    if url.startswith("file:") and not info.get("dir_info", {}).get("editable"):
-        source = Path(unquote(urlparse(url).path))
-        return f"uv tool install --force --reinstall-package notch {source} && notch setup"
-    return "uv tool upgrade notch && notch setup"
+    vcs = info.get("vcs_info", {})
+    if vcs.get("vcs") == "git":
+        revision = vcs.get("requested_revision")
+        return ["uv", "tool", "install", "--force", f"git+{url}" + (f"@{revision}" if revision else "")]
+    if info.get("dir_info", {}).get("editable"):
+        return None
+    if url.startswith("file:"):
+        return ["uv", "tool", "install", "--force", "--reinstall-package", "notch", unquote(urlparse(url).path)]
+    return ["uv", "tool", "upgrade", "notch"]
 
 
 def cache_dir() -> Path:
@@ -1828,48 +1818,140 @@ def cache_dir() -> Path:
     return Path(base) / "notch"
 
 
-def remote_update_notice(for_agent: bool = True) -> str | None:
-    """Compare the installed git commit with the remote's, at most once per UPDATE_INTERVAL.
-
-    for_agent words the notice for an agent, which must ask first; otherwise it speaks to the user.
-    """
+def remote_latest(fresh: bool = False, timeout: float = 10) -> tuple[str, str] | None:
+    """(the remote's latest commit, its version tag or ""), for a git install. Asks at most once per UPDATE_INTERVAL."""
     if os.environ.get("NOTCH_NO_UPDATE_CHECK"):
         return None
-    vcs = install_info().get("vcs_info", {})
-    url = install_info().get("url", "")
-    installed = vcs.get("commit_id", "")
-    if vcs.get("vcs") != "git" or not url or not installed:
+    info = install_info()
+    vcs, url = info.get("vcs_info", {}), info.get("url", "")
+    if vcs.get("vcs") != "git" or not url or not vcs.get("commit_id"):
         return None
     cache = cache_dir() / "update-check.json"
     try:
         cached = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         cached = {}
-    if cached.get("url") == url and time.time() - cached.get("checked", 0) < UPDATE_INTERVAL:
-        latest = cached.get("latest", "")
-    else:
-        ref = vcs.get("requested_revision") or "HEAD"
-        result = run_git(Path.home(), "ls-remote", url, ref, timeout=10)
-        latest = result.stdout.split()[0] if result.returncode == 0 and result.stdout.split() else ""
+    if not fresh and cached.get("url") == url and time.time() - cached.get("checked", 0) < UPDATE_INTERVAL:
+        return cached.get("latest", ""), cached.get("version", "")
+    ref = vcs.get("requested_revision") or "HEAD"
+    result = run_git(Path.home(), "ls-remote", url, ref, "refs/tags/v*", timeout=timeout)
+    latest, tags = "", {}
+    for line in result.stdout.splitlines() if result.returncode == 0 else []:
+        sha, _, name = line.partition("\t")
+        if name.startswith("refs/tags/v"):
+            tags[sha] = name.removeprefix("refs/tags/v").removesuffix("^{}")  # a peeled tag names its commit
+        elif name in (ref, f"refs/heads/{ref}") and not latest:
+            latest = sha
+    version = tags.get(latest, "")
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"url": url, "checked": time.time(), "latest": latest, "version": version}), encoding="utf-8")
+    except OSError:
+        pass
+    return latest, version
+
+
+def available_update(fresh: bool = False, timeout: float = 10) -> Update | None:
+    """A newer notch than the one installed: on the install's git remote, or in a newer local source checkout."""
+    local = local_update_check()
+    if local:
+        version = source_version(local.source_dir)
+        what = f"notch {version}" if version and version != notch_version() else "newer local notch source"
+        return Update(what, f"local:{local.source_updated_at}", local.source_dir)
+    remote = remote_latest(fresh, timeout)
+    installed = install_info().get("vcs_info", {}).get("commit_id", "")
+    if remote and remote[0] and remote[0] != installed:
+        latest, version = remote
+        return Update(f"notch {version}" if version else f"a newer notch ({latest[:7]})", latest)
+    return None
+
+
+def source_version(source_dir: Path) -> str:
+    try:
+        return tomllib.loads((source_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        return ""
+
+
+def declined_path() -> Path:
+    return cache_dir() / "update-declined"
+
+
+def declined_update() -> str:
+    try:
+        return declined_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def offer_update() -> bool:
+    """Before the reader opens: offer a newer notch once. True when it was installed."""
+    if os.environ.get("NOTCH_NO_UPDATE_PROMPT"):
+        return False
+    update = available_update(timeout=3)  # a slow network must not hold up the reader for long
+    if not update or update.key == declined_update():
+        return False
+    print(f"{update.message} You have notch {notch_version()}.")
+    if not prompt_yes_no("Update now? [Y/n]", default=True):
         try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps({"url": url, "checked": time.time(), "latest": latest}), encoding="utf-8")
+            declined_path().parent.mkdir(parents=True, exist_ok=True)
+            declined_path().write_text(update.key, encoding="utf-8")
         except OSError:
             pass
-    if latest and latest != installed:
-        return (
-            f"A newer notch is available ({installed[:7]} -> {latest[:7]}). "
-            f"{'Ask the user before updating' if for_agent else 'Update with'}: {upgrade_command()}"
-        )
+        print("Not now. `notch update` installs it whenever you like.")
+        return False
+    return run_update(update) == 0
+
+
+def run_update(update: Update) -> int:
+    """Reinstall, then let the new notch refresh the agents' skill files. No questions, little output."""
+    before = notch_version()
+    command = install_command(update.source)
+    if command:
+        print(f"Installing {update.what}...")
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        except OSError as exc:
+            result = subprocess.CompletedProcess(command, 127, "", str(exc))
+        if result.returncode != 0:
+            detail = [line for line in (result.stderr or result.stdout).splitlines() if line.strip()]
+            print(f"notch: update failed{': ' + detail[-1].strip() if detail else ''}", file=sys.stderr)
+            print(f"Quit notch and run: {shlex.join(command)}", file=sys.stderr)
+            return 1
+    declined_path().unlink(missing_ok=True)
+    exe = shutil.which("notch")
+    after, refreshed = before, False
+    if exe:
+        version = subprocess.run([exe, "--version"], capture_output=True, text=True)
+        after = version.stdout.split()[-1] if version.returncode == 0 and version.stdout.split() else before
+        refreshed = subprocess.run([exe, "setup", "--agents-only"], capture_output=True, text=True).returncode == 0
+    print(f"Updated notch {before} → {after}." if after != before else f"Reinstalled notch {after}.")
+    print("Agent skills refreshed." if refreshed else "Refresh agent skills with: notch setup --agents-only")
+    return 0
+
+
+def reopen_notch() -> int:
+    """Open the reader of the notch just installed, not this older one."""
+    exe = shutil.which("notch")
+    if not exe:
+        return 0
+    return subprocess.call([exe], env={**os.environ, "NOTCH_NO_UPDATE_PROMPT": "1"})
+
+
+def user_update_notice() -> str | None:
+    """For a reader left open: a newer notch, unless the user already said not now."""
+    update = available_update()
+    if update and update.key != declined_update():
+        return f"{update.message} Quit and run `notch update`."
     return None
 
 
 def update_notices(root: Path) -> list[str]:
     """Everything the reader should tell the user about this install, most urgent first."""
-    notices = [min_version_notice(root), remote_update_notice()]
-    local = local_update_check()
-    if local:
-        notices.append(f"The local notch source is newer than the install. Ask the user, then run: {upgrade_command()}")
+    notices = [min_version_notice(root)]
+    update = available_update()
+    if update:
+        notices.append(f"{update.message} Ask the user before running `notch update`.")
     if not config_path().exists():
         notices.append(NOT_SET_UP)
     else:
@@ -1989,9 +2071,9 @@ How notch works
   makes the agent ask you whether to start one (`notch ignore` says no).
 - Each project gets a weekly digest, which agents write from the Wednesday
   after the week ends.
-- When notch needs an update, it shows your agent the command and the agent
-  asks you first.
-Try: `notch` (entry form), `notch projects`, `notch catchup PROJECT`.
+- When a newer notch is out, plain `notch` offers to install it; agents ask
+  you first. `notch update` installs it any time.
+Try: `notch` (the reader), `notch projects`, `notch catchup PROJECT`.
 """
 
 
@@ -2134,6 +2216,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             raise NotchError("--agents-only cannot be combined with --name, --notebook, or --clone")
         return install_agent_configurations(args.agent)
 
+    first_setup = not config_path().exists()
     config = load_config()
     name = sanitize_name(args.name or config.get("name") or getpass.getuser() or "")
     if not name:
@@ -2212,8 +2295,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"sync:     {'ok' if error is None else 'FAILED: ' + error}")
     else:
         print("sync:     off (the notebook is not a git repository with a remote; entries stay on this machine)")
-    print()
-    print(SETUP_EXPLAINER, end="")
+    if first_setup:
+        print()
+        print(SETUP_EXPLAINER, end="")
     return agent_status
 
 

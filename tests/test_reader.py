@@ -36,14 +36,14 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_reader_shows_a_newer_notch_as_a_notification(self):
-        notice = "A newer notch is available (aaaaaaa -> bbbbbbb). Update with: uv tool install --force git+x"
-        with mock.patch("notch.reader.remote_update_notice", return_value=notice) as check:
+        notice = "Notch 9.9.9 is available. Quit and run `notch update`."
+        with mock.patch("notch.reader.user_update_notice", return_value=notice) as check:
             app = NotchReader(self.root, "andrew")
             async with app.run_test(size=(120, 34)) as pilot:
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 self.assertEqual([n.message for n in app._notifications], [notice])
-        check.assert_called_once_with(for_agent=False)
+        check.assert_called_once_with()
 
     async def test_browse_follow_link_and_back(self):
         app = NotchReader(self.root)

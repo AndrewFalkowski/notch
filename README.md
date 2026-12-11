@@ -121,10 +121,10 @@ instructions.
   the Wednesday (UTC) after the week ends, so every machine has synced by
   then. A second digest for the same week is refused unless you pass
   `--replace`.
-- **Updates.** Notch never updates itself. Once a day it compares the
-  installed commit with GitHub. If it is behind, or the notebook's `notch.toml`
-  asks for a newer `min_version`, `catchup` and `info` print the command to
-  run, and agents ask you first.
+- **Updates.** When a newer notch is out, plain `notch` asks
+  `Update now? [Y/n]` before opening, installs it on a yes, and opens the new
+  version. `notch update` does the same any time. Agents see a notice in
+  `catchup` and ask you before running `notch update`.
 
 ## Commands
 
@@ -139,6 +139,7 @@ notch projects                          # projects, their repos and authors
 notch today                             # today's entries (local date), all machines
 notch sync                              # commit, pull, push now
 notch info                              # paths, machine ID, last sync, notices
+notch update                            # install the newest notch, refresh agent skills
 notch guide                             # agent conventions
 notch digest-prep PROJECT WEEK          # material for one weekly digest
 notch ignore [--all] [--undo]           # don't offer to log this repo (--all: any new repo)

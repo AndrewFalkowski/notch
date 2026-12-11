@@ -342,12 +342,13 @@ Commands:
          Commit, pull, and push now (see GIT SYNC).
 
   notch info
-         Version, notebook dir, config, author, machine ID, last sync, the
-         update command, and notices.
+         Version, notebook dir, config, author, machine ID, last sync, and
+         notices.
 
-  notch update-check
-         Print notices; at a terminal, offer to reinstall from a newer local
-         source checkout.
+  notch update [--check]
+         Reinstall notch from where it was installed (git remote, local
+         source, or package index), then refresh the agents' skill files.
+         --check only prints notices ("update-check" is the old name).
 
   notch guide
          Print the agent conventions (the packaged skill, without frontmatter).
@@ -383,16 +384,25 @@ Notch's notebook configuration or contacting its remote.
 
 UPDATES
 -------
-Notch never installs anything itself. It prints a notice with the exact
-command, and the skill tells agents to ask the user before running it.
-Notices appear at the top of "catchup" and in "info":
+A newer notch is found two ways: for a git install, the remote's commit
+differs from the installed one (one git ls-remote, which also lists the v*
+tags so the notice can name the version; at most every six hours, cached in
+~/.cache/notch/; NOTCH_NO_UPDATE_CHECK=1 turns it off), or a local source
+checkout is newer than the install.
+
+Plain "notch" checks before the reader opens (3 s at most) and asks
+"Update now? [Y/n]". Yes runs "notch update" and opens the new version's
+reader; no opens the reader and is remembered, so that update is not offered
+again (by the prompt or the reader's notification) until a newer one appears.
+"notch update" reinstalls with uv, then runs the new "notch setup
+--agents-only" quietly; it never shows the first-run explainer, which only
+the first "notch setup" on a machine prints.
+
+Agents never update on their own. Notices appear at the top of "catchup" and
+in "info", telling the agent to ask the user before running "notch update":
   - the notebook's notch.toml min_version is newer than the install ("add"
     also refuses to write)
-  - for a git install, the remote's commit differs from the installed one
-    (git ls-remote, at most every six hours, cached in ~/.cache/notch/;
-    NOTCH_NO_UPDATE_CHECK=1 turns it off). Plain "notch" also runs this
-    check, in the background, and shows it as a notification in the TUI
-  - a local source checkout is newer than the install
+  - a newer notch, as above
   - this machine is not set up, or an agent that is set up has an out-of-date
     skill or instruction block (one notice: "notch setup --agents-only")
 The update command reinstalls and then runs "notch setup", so the skill and

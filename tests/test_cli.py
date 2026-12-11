@@ -534,7 +534,7 @@ class NotchCliTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn(f"Notebook dir: {self.tmp.name}", out.getvalue())
-        self.assertIn("Update with:", out.getvalue())
+        self.assertIn("Update with:  notch update", out.getvalue())
         self.assertIn("Notch is not set up on this machine", out.getvalue())
 
     def test_update_check_reports_no_update(self):
@@ -546,9 +546,10 @@ class NotchCliTests(unittest.TestCase):
             patch.object(cli.shutil, "which", return_value=None),
             redirect_stdout(out),
         ):
-            code = cli.main(["update-check"])
+            code = cli.main(["update", "--check"])
+            old_name = cli.main(["update-check"])
 
-        self.assertEqual(code, 0)
+        self.assertEqual((code, old_name), (0, 0))
         self.assertIn("notch is up to date.", out.getvalue())
 
     def test_local_update_check_uses_cwd_source_checkout(self):
@@ -577,7 +578,7 @@ class NotchCliTests(unittest.TestCase):
         self.assertIn("tui requires an interactive terminal", err.getvalue())
 
     def test_default_command_opens_tui(self):
-        with patch("notch.cli.maybe_prompt_for_update", return_value=False), patch(
+        with patch("notch.cli.offer_update", return_value=False), patch(
             "notch.cli.interactive_terminal", return_value=True
         ):
             with patch("notch.cli.cmd_tui", return_value=17) as cmd_tui:
@@ -724,47 +725,59 @@ class NotchCliTests(unittest.TestCase):
             with patch.object(cli, "prompt_key", return_value=""), redirect_stdout(StringIO()):
                 self.assertEqual(cli.select_project(root), "calibration")
 
-    def test_update_check_prompts_and_runs_update(self):
+    def test_update_installs_from_the_source_then_refreshes_agents_quietly(self):
         source = Path(self.tmp.name)
         update = cli.UpdateCheck(source_dir=source, installed_at=1.0, source_updated_at=2.0)
-        out = StringIO()
+        (source / "pyproject.toml").write_text('[project]\nname = "notch"\nversion = "9.9.9"\n', encoding="utf-8")
+        calls = []
 
-        with patch("notch.cli.local_update_check", return_value=update):
-            with patch("notch.cli.interactive_terminal", return_value=True):
-                with patch("notch.cli.prompt_yes_no", return_value=True):
-                    with patch("notch.cli.run_local_update", return_value=0) as run_update:
-                        with redirect_stdout(out):
-                            code = cli.main(["update-check"])
+        def run(command, **kwargs):
+            calls.append(command)
+            out = "notch 9.9.9\n" if command[1:] == ["--version"] else ""
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        out = StringIO()
+        with patch("notch.cli.local_update_check", return_value=update), patch.object(cli.subprocess, "run", run), \
+                patch.object(cli.shutil, "which", return_value="/bin/notch"), redirect_stdout(out):
+            code = cli.main(["update"])
 
         self.assertEqual(code, 0)
-        run_update.assert_called_once_with(source)
+        self.assertEqual(calls[0], ["uv", "tool", "install", "--force", "--reinstall-package", "notch", str(source)])
+        self.assertIn(["/bin/notch", "setup", "--agents-only"], calls)
+        self.assertIn("→ 9.9.9", out.getvalue())
+        self.assertIn("Agent skills refreshed.", out.getvalue())
+        self.assertNotIn("How notch works", out.getvalue())
 
-    def test_default_update_prompt_exits_after_update(self):
-        source = Path(self.tmp.name)
-        update = cli.UpdateCheck(source_dir=source, installed_at=1.0, source_updated_at=2.0)
-        out = StringIO()
-
-        with patch("notch.cli.local_update_check", return_value=update), redirect_stdout(out):
-            with patch("notch.cli.interactive_terminal", return_value=True):
-                with patch("notch.cli.prompt_yes_no", return_value=True):
-                    with patch("notch.cli.run_local_update", return_value=0) as run_update:
-                        code = cli.main([])
+    def test_plain_notch_offers_the_update_then_opens_the_new_reader(self):
+        update = cli.Update("notch 9.9.9", "b" * 40)
+        with patch("notch.cli.available_update", return_value=update), \
+                patch("notch.cli.interactive_terminal", return_value=True), \
+                patch("notch.cli.prompt_yes_no", return_value=True) as ask, \
+                patch("notch.cli.run_update", return_value=0) as run_update, \
+                patch("notch.cli.reopen_notch", return_value=0) as reopen, \
+                patch("notch.cli.cmd_tui") as cmd_tui, redirect_stdout(StringIO()):
+            code = cli.main([])
 
         self.assertEqual(code, 0)
-        run_update.assert_called_once_with(source)
+        self.assertEqual(ask.call_args.kwargs, {"default": True})
+        run_update.assert_called_once_with(update)
+        reopen.assert_called_once()
+        cmd_tui.assert_not_called()
 
-    def test_default_update_decline_continues_to_tui(self):
-        source = Path(self.tmp.name)
-        update = cli.UpdateCheck(source_dir=source, installed_at=1.0, source_updated_at=2.0)
+    def test_declining_opens_the_reader_and_is_not_asked_again_for_that_update(self):
+        update = cli.Update("notch 9.9.9", "b" * 40)
         out = StringIO()
+        with patch("notch.cli.available_update", return_value=update), \
+                patch("notch.cli.interactive_terminal", return_value=True), \
+                patch("notch.cli.prompt_yes_no", return_value=False) as ask, \
+                patch("notch.cli.cmd_tui", return_value=42), redirect_stdout(out):
+            first = cli.main([])
+            second = cli.main([])
+            self.assertIsNone(cli.user_update_notice())  # the open reader does not nag either
 
-        with patch("notch.cli.local_update_check", return_value=update), redirect_stdout(out):
-            with patch("notch.cli.interactive_terminal", return_value=True):
-                with patch("notch.cli.prompt_yes_no", return_value=False):
-                    with patch("notch.cli.cmd_tui", return_value=42):
-                        code = cli.main([])
-
-        self.assertEqual(code, 42)
+        self.assertEqual((first, second), (42, 42))
+        self.assertEqual(ask.call_count, 1)
+        self.assertIn("Notch 9.9.9 is available.", out.getvalue())
 
     def test_recent_projects_uses_last_entry_order(self):
         root = Path(self.tmp.name)
@@ -1118,6 +1131,7 @@ class SharedNotebookTests(unittest.TestCase):
             )
             code, out, _ = self.run_cli("setup")  # rerun keeps everything
             self.assertEqual(code, 0, out)
+            self.assertNotIn("How notch works", out)  # the explainer is for the first run only
             self.assertEqual(claude_md.read_text(encoding="utf-8"), text)
             self.assertEqual((home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"), codex_instructions)
             self.assertEqual(codex_skill.read_text(encoding="utf-8"), cli.packaged_skill())
@@ -1249,16 +1263,20 @@ class SharedNotebookTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("# Notch"))
 
-    def test_remote_update_notice_compares_commits_once_per_interval(self):
+    def test_remote_check_names_the_version_once_per_interval(self):
         info = {"url": "https://example.invalid/notch", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
-        latest = subprocess.CompletedProcess([], 0, f"{'b' * 40}\tHEAD\n", "")
-        with patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": ""}), patch.object(cli, "install_info", return_value=info):
+        listing = f"{'b' * 40}\tHEAD\n{'c' * 40}\trefs/tags/v0.5.3\n{'b' * 40}\trefs/tags/v0.5.3^{{}}\n"
+        latest = subprocess.CompletedProcess([], 0, listing, "")
+        with patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": ""}), patch.object(cli, "install_info", return_value=info), \
+                patch.object(cli, "local_update_check", return_value=None):
             with patch.object(cli, "run_git", return_value=latest) as git:
-                notice = cli.remote_update_notice()
-                cli.remote_update_notice()
+                update = cli.available_update()
+                notices = cli.update_notices(Path(self.tmp.name))
+            command = cli.install_command(None)
         self.assertEqual(git.call_count, 1)
-        self.assertIn("aaaaaaa -> bbbbbbb", notice)
-        self.assertIn("uv tool install --force git+https://example.invalid/notch && notch setup", notice)
+        self.assertEqual((update.what, update.key), ("notch 0.5.3", "b" * 40))
+        self.assertIn("Notch 0.5.3 is available. Ask the user before running `notch update`.", notices)
+        self.assertEqual(command, ["uv", "tool", "install", "--force", "git+https://example.invalid/notch"])
 
     def test_migrate_commits_tracked_and_untracked_old_files(self):
         root = Path(self.tmp.name)
