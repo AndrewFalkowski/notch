@@ -259,6 +259,9 @@ A notebook with a git remote syncs automatically; one without stays local.
 When it runs:
   - after "notch add" (and the TUI): a detached background "notch sync"
   - at "notch catchup": in the foreground, if the last attempt is over an hour old
+  - while the TUI is open: in a background thread when the last attempt is
+    30 minutes old (checked each minute, so syncs by catchup or add count),
+    and on demand with "r"
   - around digests: "digest-prep" and "add --type digest" sync first and
     refuse if that fails; the digest is pushed right after it is written
 A failed sync shows as a notice at the top of the next catchup.
@@ -404,6 +407,13 @@ selected entry on the right, with search, a project filter, and links to the
 entries it cites and that cite it. "n" opens an entry form: project (a list of
 the notebook's projects as you type), type, tags, text. It writes entries
 identically to "notch add". One dark theme, walnut.
+
+The TUI keeps itself current: every 2 seconds it compares the daily files'
+sizes and modification times, and reloads once a change has held for two
+looks (so it never reads an entry mid-write). A reload keeps the selected
+entry, its row's place on screen and the reading position. Entries pulled by
+a sync arrive the same way. The search field is always shown; a search stays
+in force until Esc or its x clears it.
 
 
 WEEKLY DIGESTS

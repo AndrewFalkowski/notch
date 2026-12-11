@@ -7,8 +7,10 @@ Run with: NB_DIR=<notebook> python -m notch.reader
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,10 +31,13 @@ from textual.widgets.option_list import Option
 
 from .cli import (
     AGENT_AUTHORS, ENTRY_TYPE_DESCRIPTIONS, ID_RE, Entry, NotchError, add_entry, current_repo, current_type,
-    iter_entries, local_today, most_used_spellings, notebook_dir, remote_update_notice, repo_projects,
+    daily_files, iter_entries, last_sync, local_today, most_used_spellings, notebook_dir, notebook_remote,
+    remote_update_notice, repo_projects, sync_notebook,
 )
 
 READ_WIDTH = 80  # longest line in the entry pane, for comfortable reading
+WATCH_INTERVAL = 2.0  # seconds between looks at the daily files, for entries written elsewhere on this machine
+SYNC_EVERY = 30 * 60  # while open, sync when the notebook's last sync (by anything on this machine) is this old
 
 # One theme, walnut: a warm charcoal built in OKLCH around one hue (55-85°), with
 # low chroma for large areas and one soft amber accent. No pure black or white,
@@ -115,6 +120,18 @@ class Notebook:
         return sorted(rows, key=lambda row: row[2], reverse=True)
 
 
+def files_signature(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """Each daily file's name, size and modification time: it changes whenever an entry is written or pulled."""
+    signature = []
+    for path in daily_files(root):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature.append((str(path), stat.st_size, stat.st_mtime_ns))
+    return tuple(signature)
+
+
 def matches(entry: Entry, terms: list[str]) -> bool:
     kinds = {entry.entry_type, current_type(entry.entry_type)}  # "finding" also finds an old "result"
     haystack = " ".join([entry.body, entry.author, entry.project, entry.entry_id, *kinds, *entry.tags]).casefold()
@@ -151,13 +168,28 @@ def line_to(content: Content, width: int) -> Content:
     return content.truncate(max(1, width), ellipsis=True)
 
 
+class SearchBox(Input):
+    """The search field over the list; down goes back to the list."""
+
+    BINDINGS = [Binding("down", "app.browse", show=False)]
+
+
 class Index(OptionList):
     """The list of entries, grouped under day headings."""
 
     BINDINGS = [
         Binding("right", "app.read", show=False),
         Binding("enter", "app.read", show=False),  # a click only highlights, so the list keeps focus
+        Binding("up", "up_or_search", show=False),
     ]
+
+    def action_up_or_search(self) -> None:
+        """Up from the first entry goes to the search field above the list."""
+        first = next((i for i, option in enumerate(self.options) if not option.disabled), None)
+        if self.highlighted is None or self.highlighted == first:
+            self.app.action_search()
+        else:
+            self.action_cursor_up()
 
 
 class Links(OptionList):
@@ -420,24 +452,37 @@ class ButtonBar(Widget):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.items: list[tuple[Content, str | None]] = []  # (text at rest, action or None for a hint)
+        self.right = 0  # how many of the items, from the end, sit against the right edge
         self.spans: list[tuple[int, int, int]] = []  # (first column, end column, item) of each button
 
-    def show(self, items: list[tuple[Content, str | None]]) -> None:
+    def show(self, items: list[tuple[Content, str | None]], right: int = 0) -> None:
         self.items = items
-        self.spans = []
-        x = 0
-        for i, (text, action) in enumerate(items):
-            if action:
-                self.spans.append((x, x + text.cell_length, i))
-            x += text.cell_length + 1
+        self.right = right
         self.hovered = None
         self.refresh()
 
+    def columns(self) -> list[int]:
+        """The first column of each item: the left group from the left edge, the right group against the right."""
+        starts, x = [], 0
+        split = len(self.items) - self.right
+        for i, (text, _) in enumerate(self.items):
+            if i == split:
+                rest = sum(t.cell_length for t, _ in self.items[split:]) + self.right - 1
+                x = max(x, self.size.width - rest)
+            starts.append(x)
+            x += text.cell_length + 1
+        return starts
+
     def render(self) -> Content:
-        return Content(" ").join(
-            Content.styled(text.plain, "bold $background on $primary") if i == self.hovered else text
-            for i, (text, _) in enumerate(self.items)
-        )
+        starts = self.columns()
+        self.spans = [(x, x + text.cell_length, i) for i, (x, (text, action)) in enumerate(zip(starts, self.items)) if action]
+        pieces: list[Content] = []
+        x = 0
+        for i, (start, (text, _)) in enumerate(zip(starts, self.items)):
+            pieces.append(Content(" " * (start - x)))
+            pieces.append(Content.styled(text.plain, "bold $background on $primary") if i == self.hovered else text)
+            x = start + text.cell_length
+        return Content.assemble(*pieces)
 
     def item_at(self, event) -> int | None:
         offset = event.get_content_offset(self)
@@ -473,8 +518,14 @@ class NotchReader(App[None]):
     #main { height: 1fr; }
 
     #left { width: 42%; min-width: 36; border-right: vkey $panel; }
-    #search { display: none; height: 1; border: none; margin: 1 2 0 2; padding: 0 0; background: $panel; color: $foreground; }
-    #search.open { display: block; }
+    /* Always there: a quiet field until it is used. A search stays in force, visibly, until cleared with esc. */
+    #search-row { height: 1; margin: 1 2 0 2; background: $surface; }
+    #search-row:focus-within { background: $panel; }
+    #search { width: 1fr; height: 1; border: none; padding: 0 1; background: $surface; color: $foreground; }
+    #search:focus { background: $panel; }
+    /* The × that clears the search: inside the field's right end, there only while something is typed. */
+    #clear-search { width: 3; display: none; background: transparent; color: $text-muted; }
+    #clear-search.shown { display: block; }
 
     /* What a field shows before anything is typed is a hint, not text: plainly dimmer than both. */
     Input > .input--placeholder, Input > .input--suggestion { color: $notch-faint; }
@@ -562,7 +613,8 @@ class NotchReader(App[None]):
     #f-status { height: 1; margin-top: 1; }
 
     /* The footer shares the background: terminals that paint their padding in the last row's colour then show no band. */
-    #footer { padding: 0 1; background: $background; color: $text-muted; }
+    /* The buttons sit in the middle of a three-row band, clear of the list above and the window's edge below. */
+    #footer { height: 3; padding: 1 1; background: $background; color: $text-muted; }
 
     ProjectPicker { align: center middle; background: $background 70%; }
     #picker { width: 60; height: auto; max-height: 80%; padding: 1 3; background: $surface; border: round $panel; }
@@ -577,6 +629,7 @@ class NotchReader(App[None]):
         Binding("backspace", "back", show=False),
         Binding("escape", "escape", show=False),
         Binding("n", "new_entry", show=False),
+        Binding("r", "sync", show=False),
         Binding("ctrl+s", "save_entry", show=False, priority=True),
     ]
 
@@ -590,6 +643,9 @@ class NotchReader(App[None]):
         self.history: list[str] = []
         self.shown_entries: list[Entry] = []
         self.discard_armed = False
+        self.seen_files = files_signature(root)  # what the shown notebook was loaded from
+        self.changed_files: tuple[tuple[str, int, int], ...] | None = None  # a change waiting to settle
+        self.syncing = False
 
     def get_theme_variable_defaults(self) -> dict[str, str]:
         return {name: THEMES[0].variables[name] for name in ("notch-faint", "notch-selection")}
@@ -613,7 +669,9 @@ class NotchReader(App[None]):
                 with Horizontal(id="list-head"):
                     yield ButtonBar(id="where")
                     yield Static(id="count")
-                yield Input(placeholder="search", id="search")
+                with Horizontal(id="search-row"):
+                    yield SearchBox(placeholder="Search...", id="search")
+                    yield ButtonBar(id="clear-search")
                 yield Index(id="index")
             with ContentSwitcher(id="right", initial="reader"):
                 with Reader(id="reader"):
@@ -625,18 +683,102 @@ class NotchReader(App[None]):
         yield ButtonBar(id="footer")
 
     def on_mount(self) -> None:
+        self.query_one("#clear-search", ButtonBar).show([(Content(" × "), "app.clear_search")])
         for theme in THEMES:
             self.register_theme(theme)
         self.theme = "walnut"
         self.rebuild()
         self.query_one(Index).focus()
         self.run_worker(self.check_for_update, thread=True, exit_on_error=False)
+        self.set_interval(WATCH_INTERVAL, self.watch_files)
+        self.set_interval(60, self.sync_when_due)
+        self.sync_when_due()
 
     def check_for_update(self) -> None:
         """Ask the remote for a newer notch off the UI thread, so a slow network never delays the reader."""
         notice = remote_update_notice(for_agent=False)
         if notice:
             self.call_from_thread(self.notify, notice, title="Update available", timeout=20)
+
+    # ---- keeping up with the notebook -----------------------------------------
+
+    def watch_files(self) -> None:
+        """Reload once the daily files have changed and then held still for one more look."""
+        now = files_signature(self.book.root)
+        if now == self.seen_files:
+            self.changed_files = None
+        elif now == self.changed_files:
+            self.reload()
+        else:
+            self.changed_files = now  # mid-write, perhaps: wait for the next look
+
+    def reload(self) -> None:
+        """Read the notebook again and show it, keeping the entry, the list's place and the reading place."""
+        self.seen_files = files_signature(self.book.root)
+        self.changed_files = None
+        old = self.book
+        self.book = Notebook.load(self.book.root)
+        index = self.query_one(Index)
+        reader = self.query_one(Reader)
+        current = self.current
+        before = index.highlighted
+        list_top, read_top = index.scroll_y, reader.scroll_y
+        same_links = current in self.book.by_id and (
+            old.mentions.get(current) == self.book.mentions.get(current)
+            and old.mentioned_by.get(current) == self.book.mentioned_by.get(current)
+        )
+        self.rebuild(select=current, redraw=not same_links)
+        if self.current != current:
+            return
+        if not same_links:
+            reader.scroll_to(y=read_top, animate=False, immediate=True)
+        if list_top and before is not None and index.highlighted is not None:
+            # Rows added above move the entry down; scroll with it, so the list stays still under the eye.
+            index.scroll_to(y=list_top + index.highlighted - before, animate=False, immediate=True)
+        elif not list_top:
+            index.scroll_to(y=0, animate=False, immediate=True)
+
+    def sync_when_due(self) -> None:
+        if os.environ.get("NOTCH_NO_SYNC") or self.syncing:
+            return
+        previous = last_sync(self.book.root)
+        if previous is None or time.time() - previous[0] >= SYNC_EVERY:
+            self.start_sync(quiet=True)
+
+    def action_sync(self) -> None:
+        if self.syncing:
+            return
+        self.start_sync(quiet=False)
+
+    def start_sync(self, quiet: bool) -> None:
+        self.syncing = True
+        self.refresh_footer()
+        self.run_worker(lambda: self.sync(quiet), thread=True, exit_on_error=False, group="sync")
+
+    def sync(self, quiet: bool) -> None:
+        """Commit, pull and push off the UI thread; the pulled files then show up like any other change."""
+        root = self.book.root
+        try:
+            if os.environ.get("NOTCH_NO_SYNC"):
+                error, message = None, "Reloaded. Sync is off here (NOTCH_NO_SYNC)."
+            elif not notebook_remote(root):
+                error, message = None, "Reloaded. This notebook has no remote to sync with."
+            else:
+                error, message = sync_notebook(root), "Synced."
+        except Exception as exc:  # a failed sync must never take the reader down
+            error, message = str(exc), ""
+        self.call_from_thread(self.synced, error, message, quiet)
+
+    def synced(self, error: str | None, message: str, quiet: bool) -> None:
+        self.syncing = False
+        if files_signature(self.book.root) != self.seen_files:
+            self.reload()
+        self.refresh_footer()
+        if error:
+            self.notify(f"Entries from other machines may be missing. `notch sync` in a shell shows more.",
+                        title=f"Sync failed: {error}", severity="warning", timeout=10)
+        elif not quiet:
+            self.notify(message, timeout=3)
 
     # ---- list ---------------------------------------------------------------
 
@@ -648,7 +790,7 @@ class NotchReader(App[None]):
             and (not terms or matches(entry, terms))
         ]
 
-    def rebuild(self, select: str | None = None) -> None:
+    def rebuild(self, select: str | None = None, redraw: bool = True) -> None:
         """Refill the list for the current project and search, keeping the selection when it is still shown."""
         index = self.query_one(Index)
         self.shown_entries = self.filtered()
@@ -673,7 +815,8 @@ class NotchReader(App[None]):
             wanted = ids[0] if ids else None
         if wanted:
             index.highlighted = index.get_option_index(wanted)
-        self.show(wanted)
+        if redraw or wanted != self.current:
+            self.show(wanted)
         self.refresh_header()
 
     def row(self, entry: Entry, width: int) -> Content:
@@ -803,9 +946,9 @@ class NotchReader(App[None]):
             if self.project and target.project.casefold() != self.project.casefold():
                 self.project = self.book.spelling(target.project)
             self.query_text = ""
-            search = self.query_one("#search", Input)
-            search.value = ""
-            search.remove_class("open")
+            with self.prevent(Input.Changed):
+                self.query_one("#search", Input).value = ""
+            self.query_one("#clear-search").remove_class("shown")
             self.rebuild(select=entry_id)
         else:
             index = self.query_one(Index)
@@ -823,19 +966,19 @@ class NotchReader(App[None]):
             self.bell()
 
     def action_search(self) -> None:
-        search = self.query_one("#search", Input)
-        search.add_class("open")
-        search.focus()
+        self.query_one("#search", Input).focus()
 
     @on(Input.Changed, "#search")
     def search_changed(self, event: Input.Changed) -> None:
         self.query_text = event.value
+        self.query_one("#clear-search", ButtonBar).set_class(bool(event.value), "shown")
         self.rebuild()
+
+    def action_clear_search(self) -> None:
+        self.query_one("#search", Input).value = ""
 
     @on(Input.Submitted, "#search")
     def search_done(self, event: Input.Submitted) -> None:
-        if not event.value.strip():
-            event.input.remove_class("open")
         self.query_one(Index).focus()
 
     # ---- writing ------------------------------------------------------------
@@ -855,13 +998,12 @@ class NotchReader(App[None]):
         self.exit()
 
     def action_new_entry(self) -> None:
-        search = self.query_one("#search", Input)
-        search.remove_class("open")
         projects = self.book.projects()
         project = self.project or (projects[0][0] if projects else "")
         self.discard_armed = False
         self.query_one("#right", ContentSwitcher).current = "composer"
         self.query_one(Index).can_focus = False
+        self.query_one("#search", Input).can_focus = False
         self.query_one(Composer).start(project, projects)
         self.refresh_footer()
 
@@ -869,6 +1011,7 @@ class NotchReader(App[None]):
         self.query_one("#right", ContentSwitcher).current = "reader"
         index = self.query_one(Index)
         index.can_focus = True
+        self.query_one("#search", Input).can_focus = True
         index.focus()
         self.refresh_footer()
 
@@ -900,9 +1043,8 @@ class NotchReader(App[None]):
             self.close_composer()
             return
         search = self.query_one("#search", Input)
-        if self.focused is search or (search.has_class("open") and self.focused is self.query_one(Index)):
+        if self.focused is search or (search.value and self.focused is self.query_one(Index)):
             search.value = ""
-            search.remove_class("open")
             self.query_one(Index).focus()
         elif self.focused is not self.query_one(Index):
             self.action_browse()
@@ -928,8 +1070,12 @@ class NotchReader(App[None]):
     def on_descendant_focus(self, event: DescendantFocus) -> None:
         self.refresh_footer()
 
+    def sync_key(self) -> tuple[str, str, str | None]:
+        return ("r", "syncing…", None) if self.syncing else ("r", "sync", "app.sync")
+
     def refresh_footer(self) -> None:
         focused = self.focused
+        right: list[tuple[str, str, str | None]] = []
         if self.composing:
             completing = isinstance(focused, ProjectInput) and focused.suggesting
             keys = [("ctrl+s", "save", "app.save_entry"), ("tab", "complete" if completing else "next field", None),
@@ -940,21 +1086,18 @@ class NotchReader(App[None]):
                 keys.insert(0, ("←→", "choose type", None))
         elif isinstance(focused, Input):
             keys = [("", "type to filter", None), ("enter", "done", None), ("esc", "clear", "app.escape")]
-        elif isinstance(focused, (Reader, Links)):
-            keys = []
-            if self.history:
-                keys.append(("bksp", "back", "app.back"))
-            keys += [("n", "new entry", "app.new_entry"), ("q", "quit", "app.quit")]
-        else:
-            keys = [("/", "search", "app.search"), ("p", "project", "app.pick_project"),
-                    ("n", "new entry", "app.new_entry"), ("q", "quit", "app.quit")]
+        else:  # the list or the entry: the same keys work in both, so the same keys show
+            keys = [("bksp", "back", "app.back")] if self.history and isinstance(focused, (Reader, Links)) else []
+            keys += [("/", "search", "app.search"), ("p", "project", "app.pick_project"),
+                     ("n", "new entry", "app.new_entry"), self.sync_key()]
+            right = [("q", "quit", "app.quit")]
         items = []
-        for key, label, action in keys:
+        for key, label, action in keys + right:
             if action:  # a button: the key in the accent, the label in full text
                 items.append((Content.from_markup(f" [b $primary]{escape(key)}[/] [$foreground]{escape(label)}[/] "), action))
             else:  # a hint: muted, and does nothing when clicked
                 items.append((Content(f" {key} {label} " if key else f" {label} "), None))
-        self.query_one("#footer", ButtonBar).show(items)
+        self.query_one("#footer", ButtonBar).show(items, right=len(right))
 
 
 def set_terminal_title(title: str) -> None:

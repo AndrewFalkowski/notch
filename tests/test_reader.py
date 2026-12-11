@@ -2,6 +2,7 @@ import datetime as dt
 import importlib.util
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -9,7 +10,8 @@ from unittest import mock
 from textual.color import Color
 from textual.widgets import Static
 
-from notch.reader import THEMES, ButtonBar, short_author, Links, NotchReader, ProjectField, ProjectInput, ProjectMenu, Reader, TypePicker
+from notch.cli import add_entry
+from notch.reader import THEMES, ButtonBar, Index, short_author, Links, NotchReader, ProjectField, ProjectInput, ProjectMenu, Reader, TypePicker
 
 DEMO = Path(__file__).resolve().parents[1] / "demo" / "make_toy_notebook.py"
 
@@ -26,7 +28,7 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "toy"
         load_toy().build(self.root, dt.datetime.now(dt.timezone.utc).date())
-        no_update_check = mock.patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": "1"})
+        no_update_check = mock.patch.dict(os.environ, {"NOTCH_NO_UPDATE_CHECK": "1", "NOTCH_NO_SYNC": "1"})
         no_update_check.start()
         self.addCleanup(no_update_check.stop)
 
@@ -72,6 +74,7 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause()
             self.assertEqual(len(app.shown_entries), len(app.book.entries))
+            self.assertEqual(app.query_one("#search").value, "")
             await pilot.press("p", "down", "enter")
             await pilot.pause()
             self.assertIsNotNone(app.project)
@@ -163,19 +166,112 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             bar = app.query_one("#footer", ButtonBar)
             texts = [text.plain for text, _ in bar.items]
-            column = lambda i: 1 + sum(len(t) + 1 for t in texts[:i]) + 1  # padding, earlier items, into the item
+            column = lambda i: 1 + bar.columns()[i] + 1  # padding, the item's place, into the item
             button = texts.index(" n new entry ")
             self.assertEqual(texts[-1], " q quit ")
-            await pilot.hover("#footer", offset=(column(button), 0))
+            await pilot.hover("#footer", offset=(column(button), 1))
             self.assertEqual(bar.hovered, button)
-            await pilot.click("#footer", offset=(column(button), 0))
+            await pilot.click("#footer", offset=(column(button), 1))
             await pilot.pause()
             self.assertTrue(app.composing)
 
             texts = [text.plain for text, _ in bar.items]
             hint = next(i for i, (_, action) in enumerate(bar.items) if action is None)  # tab next field
-            await pilot.hover("#footer", offset=(column(hint), 0))
+            await pilot.hover("#footer", offset=(column(hint), 1))
             self.assertIsNone(bar.hovered)
+
+    async def test_an_entry_written_elsewhere_appears_without_moving_the_reader(self):
+        env = {"NB_DIR": str(self.root), "NOTCH_NO_SYNC": "1", "NOTCH_AUTHOR": "tester"}
+        with mock.patch.dict(os.environ, env):
+            app = NotchReader(self.root)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await pilot.pause()
+                await pilot.press("down", "down")
+                reading = app.current
+                before = len(app.book.entries)
+                new_id = add_entry(project="rover", entry_type="note", tags="", entry="written in another terminal")
+                app.watch_files()  # the change is seen, then reloaded once it holds still
+                self.assertEqual(len(app.book.entries), before)
+                app.watch_files()
+                await pilot.pause()
+                self.assertEqual(len(app.book.entries), before + 1)
+                self.assertIn(new_id, [entry.entry_id for entry in app.shown_entries])
+                self.assertEqual(app.current, reading)
+                self.assertEqual(app.query_one(Index).highlighted_option.id, reading)
+
+    async def test_r_syncs_and_the_footer_says_so(self):
+        with mock.patch.dict(os.environ, {"NOTCH_NO_SYNC": ""}), \
+                mock.patch("notch.reader.notebook_remote", return_value=True), \
+                mock.patch("notch.reader.last_sync", return_value=(time.time(), "ok")), \
+                mock.patch("notch.reader.sync_notebook", return_value=None) as sync:
+            app = NotchReader(self.root)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await pilot.pause()
+                sync.assert_not_called()  # synced recently: opening does not sync again
+                labels = [text.plain for text, _ in app.query_one("#footer", ButtonBar).items]
+                self.assertEqual(labels[-2:], [" r sync ", " q quit "])
+                await pilot.press("r")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                sync.assert_called_once()
+                self.assertEqual([n.message for n in app._notifications], ["Synced."])
+
+    async def test_opening_syncs_when_the_last_sync_is_half_an_hour_old(self):
+        with mock.patch.dict(os.environ, {"NOTCH_NO_SYNC": ""}), \
+                mock.patch("notch.reader.notebook_remote", return_value=True), \
+                mock.patch("notch.reader.last_sync", return_value=(time.time() - 31 * 60, "ok")), \
+                mock.patch("notch.reader.sync_notebook", return_value="pull failed: no network") as sync:
+            app = NotchReader(self.root)
+            async with app.run_test(size=(120, 34)) as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                sync.assert_called_once()
+                self.assertEqual([n.title for n in app._notifications], ["Sync failed: pull failed: no network"])
+
+    async def test_quit_sits_at_the_right_and_reading_keeps_the_list_keys(self):
+        app = NotchReader(self.root)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            bar = app.query_one("#footer", ButtonBar)
+            last = bar.items[-1][0]
+            self.assertEqual(last.plain, " q quit ")
+            self.assertEqual(bar.columns()[-1] + last.cell_length, bar.size.width)
+            listing = [text.plain for text, _ in bar.items]
+            await pilot.press("right")
+            self.assertIsInstance(app.focused, Reader)
+            self.assertEqual([text.plain for text, _ in bar.items], listing)
+
+    async def test_search_stays_until_cleared_and_arrows_reach_it(self):
+        app = NotchReader(self.root)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            search = app.query_one("#search")
+            self.assertTrue(search.display)
+            await pilot.press("up")  # from the first entry
+            self.assertIs(app.focused, search)
+            await pilot.press("w", "i", "n", "d", "down")
+            self.assertIsInstance(app.focused, Index)
+            await pilot.press("right")  # read: the search stays in force
+            self.assertEqual((search.value, len(app.shown_entries)), ("wind", 1))
+            await pilot.press("escape", "escape")  # back to the list, then clear
+            self.assertEqual(search.value, "")
+            self.assertEqual(len(app.shown_entries), len(app.book.entries))
+
+    async def test_the_x_in_the_search_field_clears_it(self):
+        app = NotchReader(self.root)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            clear = app.query_one("#clear-search", ButtonBar)
+            self.assertFalse(clear.display)
+            await pilot.press("slash", "w", "i", "n", "d", "enter")
+            await pilot.pause()
+            self.assertTrue(clear.display)
+            self.assertEqual(len(app.shown_entries), 1)
+            await pilot.click("#clear-search", offset=(1, 0))
+            await pilot.pause()
+            self.assertEqual(app.query_one("#search").value, "")
+            self.assertEqual(len(app.shown_entries), len(app.book.entries))
+            self.assertFalse(clear.display)
 
     async def test_clicking_a_listed_project_takes_it(self):
         app = NotchReader(self.root)

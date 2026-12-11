@@ -164,14 +164,19 @@ on the right. Inside a Git checkout, the reader opens on the project logged
 from that repository; otherwise it shows all projects. The footer lists the
 keys that apply, and its buttons can be clicked.
 
+The reader keeps itself current. Entries written on this machine, by an agent
+in another terminal for instance, appear within a few seconds, and it syncs
+with other machines every 30 minutes while open; `r` syncs now.
+
 | To | Press |
 | --- | --- |
 | Move through entries | Up and down arrows |
 | Read an entry, or go back to the list | Right/Enter, Left |
 | Follow a cited entry, or go back | Down to the links, then Enter; Backspace |
-| Search | `/`, then type; Esc clears |
+| Search | `/` or Up from the first entry, then type; Esc or the × clears |
 | Choose a project | `p`, or click the project name |
 | Write an entry | `n`; Tab moves between fields, Ctrl-S saves, Esc cancels |
+| Sync with other machines | `r` |
 | Quit | `q` |
 
 In the new entry form, the project field lists the notebook's projects as you
